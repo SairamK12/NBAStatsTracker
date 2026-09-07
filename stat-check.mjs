@@ -1,0 +1,16 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ headless: true });
+const page = await browser.newPage();
+await page.setViewportSize({ width: 1280, height: 900 });
+await page.goto('http://localhost:5173/');
+await page.waitForLoadState('networkidle');
+const input = page.locator('.hi-search-bar input');
+await input.waitFor({ state: 'visible' });
+await input.fill('LeBron');
+await page.waitForTimeout(1000);
+await page.click('.hi-pcard');
+await page.waitForSelector('.hi-statcard', { timeout: 20000 });
+await page.waitForTimeout(500);
+await page.screenshot({ path: 'screenshots/statcard-check.png' });
+await browser.close();
+console.log('done');
