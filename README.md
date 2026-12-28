@@ -1,19 +1,21 @@
 # NBA Stats Tracker
 
-Explore the 2025–26 NBA season: look up players and teams, check the final standings and playoff bracket, and see who led the league. The app calls itself **HoopIndex**. It has a React frontend and a Python backend that gets its stats from NBA.com through [nba_api](https://github.com/swar/nba_api).
+**Live site: https://basketball-stats-tracker-opal.vercel.app**
+
+Explore the current NBA season: look up players and teams, check the standings and playoff bracket, and see who leads the league. The app calls itself **HoopIndex**. It has a React frontend and a Python backend that gets its stats from ESPN's public data feeds, and it runs on Vercel.
 
 ![The Teams page, showing each team's record, seed, scoring averages, and last 10 games by conference and division.](docs/teams.png)
 
 ## Features
 
 - **Search:** Press **Ctrl K** (or **Cmd K**) to find players, teams, and recent games.
-- **Players:** See a player's profile, per-game averages, latest game, awards, and shooting by zone.
+- **Players:** See a player's profile, per-game averages, latest game, awards, career history, and 2-point and 3-point shooting.
 - **Teams:** Compare standings by conference and division, then open a team for its roster, player stats, and games.
 - **Schedule:** Browse playoff and recent regular season results, and click a finished game for its box score.
-- **Bracket:** Follow every playoff series from the first round to the champion.
+- **Bracket:** Follow every playoff series from the first round to the champion. Until the new playoffs start, it shows last season's.
 - **Stats leaders:** See the top 10 in points, rebounds, assists, steals, blocks, and 3-pointers.
 - **Favorites:** Star players to save them in your browser.
-- **Game predictor:** Pick two teams and adjust how much each factor counts. See [Known issues](#known-issues).
+- **Game predictor:** Pick two teams and adjust how much each factor counts.
 
 ## Run it locally
 
@@ -25,7 +27,7 @@ You need [Node.js](https://nodejs.org/) 20 or later, [Python](https://www.python
 git clone https://github.com/SairamK12/NBAStatsTracker.git
 cd NBAStatsTracker
 npm ci
-python -m pip install nba_api flask flask-cors requests
+python -m pip install -r requirements.txt
 ```
 
 **2. Start the backend**
@@ -40,20 +42,30 @@ python backend/server.py
 npm run dev
 ```
 
-Open http://localhost:5173. Some pages take several seconds to load the first time. After that, the backend keeps the results in memory for a while.
+Open http://localhost:5173. The backend keeps the results in memory for a while.
 
-## Known issues
+## Deploy
 
-- **Career stats don't load.** The backend asks `nba_api` for a `career_highs` table that it doesn't provide, so career history and career highs are missing from player pages.
-- **The game predictor can't load team stats.** It requests them from ESPN directly in the browser, and the browser blocks the request (CORS).
-- **The season is fixed.** The app always shows 2025–26. The season is set in `src/api.js` and `backend/server.py`, and some page headings also include it.
+The app is set up for [Vercel](https://vercel.com/) in `vercel.json`. To publish your changes, run this in the project folder:
+
+```sh
+npx vercel deploy --prod
+```
+
+## Good to know
+
+- **The data feed is unofficial.** ESPN doesn't document these feeds, so they could change without notice.
+- **Search covers current rosters only.** Retired players and free agents don't appear.
+- **Some stats aren't available from ESPN.** Player pages don't show career highs, All-Star selections, championships, or shooting by zone.
+- **The season updates itself.** The app switches to the new season each October.
 
 ## Tech
 
 | Part | Built with |
 | --- | --- |
 | Frontend | React, React Router, Vite, Tailwind CSS, Recharts |
-| Backend | Python, Flask, nba_api |
+| Backend | Python, Flask, ESPN data feeds |
+| Hosting | Vercel |
 
 ## Project structure
 
@@ -62,6 +74,8 @@ Open http://localhost:5173. Some pages take several seconds to load the first ti
 | `src/components/` | Pages and interface components |
 | `src/api.js` | Requests from the frontend to the backend |
 | `src/predictor.js` | Game prediction formula and factor weights |
-| `backend/server.py` | API routes, NBA.com requests, and caching |
+| `backend/server.py` | API routes, ESPN requests, and caching |
+| `api/index.py` | Runs the backend on Vercel |
+| `vercel.json` | Vercel build and routing settings |
 
 This project isn't affiliated with the NBA or ESPN.
