@@ -4,7 +4,7 @@ import {
   BarChart, Bar, Cell, XAxis, YAxis, Tooltip, ReferenceLine,
   ResponsiveContainer, Legend,
 } from 'recharts';
-import { getESPNTeamStats, CURRENT_SEASON } from '../api';
+import { getTeamStats, CURRENT_SEASON } from '../api';
 import { predict, makeNormaliser, WEIGHT_META, DEFAULT_WEIGHTS } from '../predictor';
 
 // ─── NBA teams ───────────────────────────────────────────────────────────────
@@ -340,7 +340,7 @@ export default function PredictPage() {
     async function load() {
       setLoading(true);
       try {
-        const stats = await getESPNTeamStats();
+        const stats = await getTeamStats();
         setTeamStats(stats);
       } catch (err) {
         setLoadError(err.message);
@@ -587,7 +587,7 @@ export default function PredictPage() {
           </div>
 
           <p className="text-center text-slate-600 text-xs mt-6">
-            Model inputs: 2025-26 season stats from nba.com · Not financial or gambling advice
+            Model inputs: {CURRENT_SEASON} season stats from ESPN · Not financial or gambling advice
           </p>
         </div>
       )}

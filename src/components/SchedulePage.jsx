@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { CURRENT_SEASON } from '../api';
 import GameList from './GameList';
 import BoxScoreModal from './BoxScoreModal';
 
 export default function SchedulePage() {
-  const [tab, setTab]         = useState('playoffs');
+  const [tab, setTab]         = useState('regular');
   const [data, setData]       = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState(null);
@@ -18,16 +19,18 @@ export default function SchedulePage() {
 
   const games = data ? (tab === 'playoffs' ? data.playoffs : data.regular) : [];
 
+  const season = (tab === 'playoffs' && data?.playoffs_season) || CURRENT_SEASON;
+
   return (
     <div className="hi-search-screen">
-      <p className="hi-search-kicker">2025–26 Season</p>
+      <p className="hi-search-kicker">{season} Season</p>
       <h1 className="hi-search-title">Season <em>Schedule.</em></h1>
 
       {/* Tabs */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 28 }}>
         {[
-          { key: 'playoffs', label: 'Playoffs' },
           { key: 'regular',  label: 'Regular Season (Recent)' },
+          { key: 'playoffs', label: 'Playoffs' },
         ].map(t => (
           <button
             key={t.key}
@@ -60,7 +63,7 @@ export default function SchedulePage() {
           <GameList games={games} onSelectGame={setActiveGame} />
           {games.length > 0 && (
             <p style={{ padding: '12px 20px', fontSize: 11, color: 'var(--hi-ink-400)', textAlign: 'center' }}>
-              {tab === 'regular' ? 'Showing last ~100 regular season games' : `${games.length} playoff games`} · 2025–26 season
+              {tab === 'regular' ? 'Showing last ~100 regular season games' : `${games.length} playoff games`} · {season} season
               · Click a finished game for the box score
             </p>
           )}

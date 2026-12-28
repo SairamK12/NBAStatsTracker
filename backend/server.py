@@ -1,853 +1,753 @@
 """
-NBA Stats Tracker — Python backend powered by nba_api.
-Wraps nba_api's stats endpoints and static data into a REST API
-so the React frontend can fetch reliable NBA data without CORS
-or rate-limit issues.
+NBA Stats Tracker — Python backend powered by ESPN's public JSON endpoints.
+
+stats.nba.com does not answer requests from cloud hosts such as Vercel, so all
+data comes from ESPN instead. Player, team and game ids are ESPN ids.
 
 Run:  python backend/server.py
-Port: 5001
+Port: 5062
 """
 
-import time, json
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
 import requests as req
-from flask import Flask, jsonify, request, Response
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 
-from nba_api.stats.static import players as static_players, teams as static_teams
-from nba_api.stats.endpoints import (
-    commonallplayers,
-    commonplayerinfo,
-    commonteamroster,
-    playercareerstats,
-    playergamelog,
-    playerawards,
-    playerdashboardbyyearoveryear,
-    leagueleaders,
-    leaguestandingsv3,
-    leaguegamefinder,
-    leaguedashplayerstats,
-    boxscoretraditionalv3,
-    shotchartdetail,
-)
+SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
+STANDINGS = "https://site.api.espn.com/apis/v2/sports/basketball/nba/standings"
+WEB = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba"
+CORE = "https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba"
 
-CURRENT_SEASON = '2025-26'
+REGULAR, PLAYOFFS = 2, 3
+
+# ESPN team id -> the standard NBA abbreviation the frontend themes use.
+TEAM_ABBR = {
+    "1": "ATL", "2": "BOS", "3": "NOP", "4": "CHI", "5": "CLE", "6": "DAL",
+    "7": "DEN", "8": "DET", "9": "GSW", "10": "HOU", "11": "IND", "12": "LAC",
+    "13": "LAL", "14": "MIA", "15": "MIL", "16": "MIN", "17": "BKN", "18": "NYK",
+    "19": "ORL", "20": "PHI", "21": "PHX", "22": "POR", "23": "SAC", "24": "SAS",
+    "25": "OKC", "26": "UTA", "27": "WAS", "28": "TOR", "29": "MEM", "30": "CHA",
+}
 
 app = Flask(__name__)
 CORS(app)
 
-# ── Simple in-memory cache ────────────────────────────────────────────────────
+
+class NotFound(Exception):
+    pass
+
+
+@app.errorhandler(NotFound)
+def handle_not_found(e):
+    return jsonify({"error": str(e)}), 404
+
+
+@app.errorhandler(req.RequestException)
+def handle_upstream_error(e):
+    print(f"[WARN] ESPN request failed: {e}")
+    return jsonify({"error": "Could not reach the stats provider. Please try again."}), 502
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
 
 _cache = {}
-CACHE_TTL = {
-    "players":   24 * 3600,
-    "player":     1 * 3600,
-    "career":     1 * 3600,
-    "gamelog":    5 * 60,
-    "awards":     6 * 3600,
-    "advanced":   1 * 3600,  # per-season advanced/+/- splits — 1 hour
-    "leaders":   30 * 60,    # stats leaders — 30 min
-    "standings":  5 * 60,    # standings — 5 min
-    "schedule":  30 * 60,    # schedule — 30 min
-    "shotchart":  6 * 3600,  # shot chart zones — 6 hours
-    "boxscore":  10 * 60,    # game box scores — 10 min (final games never change but keep fresh for live ones)
-    "teamgames": 10 * 60,    # per-team game list — 10 min
-    "teamstats":  1 * 3600,  # per-team player season averages — 1 hour
-}
 
-def _get(key, ttl_type):
+
+def cached(key, ttl, build):
+    """Return build()'s result, remembered in memory for ttl seconds."""
     entry = _cache.get(key)
-    if entry:
-        if time.time() - entry["ts"] < CACHE_TTL[ttl_type]:
-            return entry["data"]
-    return None
-
-def _set(key, data, ttl_type):
-    _cache[key] = {"data": data, "ts": time.time()}
+    if entry and time.time() - entry[0] < ttl:
+        return entry[1]
+    data = build()
+    _cache[key] = (time.time(), data)
     return data
 
 
-# ── Players — full current-season NBA roster from nba.com ────────────────────
-# Uses commonallplayers (nba_api → nba.com) as the sole source so every
-# player shown is active in the current season with accurate team data.
-# Falls back to nba_api static list if the API is unavailable.
+def reply(data, ttl):
+    """JSON response that Vercel's CDN may also reuse for ttl seconds."""
+    resp = jsonify(data)
+    resp.headers["Cache-Control"] = (
+        f"public, max-age=0, s-maxage={ttl}, stale-while-revalidate={ttl}"
+    )
+    return resp
+
+
+def fetch(url, **params):
+    resp = req.get(url, params=params, timeout=12)
+    if resp.status_code == 404:
+        raise NotFound("Not found")
+    resp.raise_for_status()
+    return resp.json()
+
+
+def parallel(fn, items):
+    items = list(items)
+    if not items:
+        return []
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        return list(pool.map(fn, items))
+
+
+def now_et():
+    # A fixed UTC-5 is enough to put every NBA tip-off on its US calendar date.
+    return datetime.now(timezone.utc) - timedelta(hours=5)
+
+
+def et_date(iso):
+    """ESPN UTC timestamp -> US calendar date, YYYY-MM-DD."""
+    utc = datetime.strptime(iso[:16], "%Y-%m-%dT%H:%M")
+    return (utc - timedelta(hours=5)).strftime("%Y-%m-%d")
+
+
+def current_season():
+    """ESPN names a season by the year it ends in; new ones start in October."""
+    now = now_et()
+    return now.year + 1 if now.month >= 10 else now.year
+
+
+def season_label(year):
+    return f"{year - 1}-{year % 100:02d}"
+
+
+def num(val):
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def whole(val):
+    n = num(val)
+    return None if n is None else int(n)
+
+
+def fraction(val):
+    """ESPN percentages are 0-100; the frontend expects 0-1."""
+    n = num(val)
+    return None if n is None else round(n / 100, 4)
+
+
+def made_attempted(val):
+    made, _, attempted = str(val or "").partition("-")
+    return whole(made), whole(attempted)
+
+
+# ── Players (all 30 current rosters) ─────────────────────────────────────────
+
+def load_roster(team_id):
+    def build():
+        data = fetch(f"{SITE}/teams/{team_id}/roster")
+        team = data["team"]
+        return {
+            "team": {
+                "id":           int(team_id),
+                "abbreviation": TEAM_ABBR[str(team_id)],
+                "city":         team.get("location", ""),
+                "nickname":     team.get("name", ""),
+                "full_name":    team.get("displayName", ""),
+            },
+            "players": [
+                {
+                    "id":       int(a["id"]),
+                    "name":     a.get("displayName", ""),
+                    "num":      a.get("jersey", ""),
+                    "position": a.get("position", {}).get("abbreviation", ""),
+                    "height":   a.get("displayHeight", ""),
+                    "weight":   a.get("displayWeight", ""),
+                    "age":      a.get("age"),
+                    "exp":      str(a.get("experience", {}).get("years", "")),
+                }
+                for a in data.get("athletes", [])
+            ],
+        }
+    return cached(f"roster:{team_id}", 3600, build)
+
 
 @app.get("/api/players")
 def get_all_players():
-    cached = _get("players", "players")
-    if cached:
-        return jsonify(cached)
-
-    try:
-        cap = commonallplayers.CommonAllPlayers(
-            is_only_current_season=1, timeout=25
-        )
-        df = cap.common_all_players.get_data_frame()
-
-        result = []
-        for _, row in df.iterrows():
-            result.append({
-                "id":               int(row["PERSON_ID"]),
-                "full_name":        row["DISPLAY_FIRST_LAST"],
-                "is_active":        bool(row["ROSTERSTATUS"]),
-                "team_abbreviation": row["TEAM_ABBREVIATION"] or "",
-                "team_city":        row["TEAM_CITY"]         or "",
-                "team_name":        row["TEAM_NAME"]         or "",
-            })
-
-        print(f"[INFO] Loaded {len(result)} current-season players from nba.com")
-        return jsonify(_set("players", result, "players"))
-
-    except Exception as e:
-        print(f"[WARN] commonallplayers failed ({e}), falling back to static data")
-        # Fallback: static list with no team info
-        result = [
-            {
-                "id":               p["id"],
-                "full_name":        p["full_name"],
-                "is_active":        p["is_active"],
-                "team_abbreviation": "",
-                "team_city":        "",
-                "team_name":        "",
-            }
-            for p in static_players.get_players()
-            if p["is_active"]
-        ]
-        return jsonify(_set("players", result, "players"))
-
-
-@app.get("/api/teams")
-def get_all_teams():
-    return jsonify(static_teams.get_teams())
-
-
-# ── Player profile (commonplayerinfo) ────────────────────────────────────────
-
-@app.get("/api/player/<int:player_id>")
-def get_player(player_id):
-    cache_key = f"player:{player_id}"
-    cached = _get(cache_key, "player")
-    if cached:
-        return jsonify(cached)
-
-    try:
-        cpi = commonplayerinfo.CommonPlayerInfo(player_id=player_id, timeout=20)
-        info_df  = cpi.common_player_info.get_data_frame()
-        head_df  = cpi.player_headline_stats.get_data_frame()
-
-        info_row = info_df.iloc[0].to_dict() if not info_df.empty else {}
-        head_row = head_df.iloc[0].to_dict() if not head_df.empty else {}
-
-        result = {"info": info_row, "headline": head_row}
-        return jsonify(_set(cache_key, result, "player"))
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-# ── Career stats (playercareerstats) ─────────────────────────────────────────
-
-@app.get("/api/player/<int:player_id>/career")
-def get_career(player_id):
-    cache_key = f"career:{player_id}"
-    cached = _get(cache_key, "career")
-    if cached:
-        return jsonify(cached)
-
-    try:
-        cs = playercareerstats.PlayerCareerStats(
-            player_id=player_id, per_mode36="PerGame", timeout=20
-        )
-        seasons = cs.season_totals_regular_season.get_data_frame().to_dict("records")
-        totals  = cs.career_totals_regular_season.get_data_frame()
-        highs   = cs.career_highs.get_data_frame()
-        career_row = totals.iloc[0].to_dict() if not totals.empty else {}
-        highs_row  = highs.iloc[0].to_dict()  if not highs.empty  else {}
-
-        result = {
-            "seasons":      seasons,
-            "careerTotals": career_row,
-            "careerHighs":  highs_row,
+    players = [
+        {
+            "id":                p["id"],
+            "full_name":         p["name"],
+            "is_active":         True,
+            "team_abbreviation": r["team"]["abbreviation"],
+            "team_city":         r["team"]["city"],
+            "team_name":         r["team"]["nickname"],
+            "jersey":            p["num"],
+            "position":          p["position"],
         }
-        return jsonify(_set(cache_key, result, "career"))
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-# ── Per-season advanced splits (playerdashboardbyyearoveryear) ───────────────
-# stats.nba.com has no PER (it's a basketball-reference-only metric); this
-# endpoint is the source for per-season +/- instead.
-
-@app.get("/api/player/<int:player_id>/advanced")
-def get_advanced(player_id):
-    cache_key = f"advanced:{player_id}"
-    cached = _get(cache_key, "advanced")
-    if cached:
-        return jsonify(cached)
-
-    try:
-        dash = playerdashboardbyyearoveryear.PlayerDashboardByYearOverYear(
-            player_id=player_id, per_mode_detailed="PerGame", timeout=20
-        )
-        by_year = dash.by_year_player_dashboard.get_data_frame().to_dict("records")
-        return jsonify(_set(cache_key, by_year, "advanced"))
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-# ── Game log (playergamelog) ──────────────────────────────────────────────────
-
-@app.get("/api/player/<int:player_id>/gamelog")
-def get_gamelog(player_id):
-    season = request.args.get("season", "2025-26")
-    cache_key = f"gamelog:{player_id}:{season}"
-    cached = _get(cache_key, "gamelog")
-    if cached:
-        return jsonify(cached)
-
-    try:
-        gl = playergamelog.PlayerGameLog(
-            player_id=player_id, season=season,
-            season_type_all_star="Regular Season", timeout=20
-        )
-        games = gl.player_game_log.get_data_frame().to_dict("records")
-        return jsonify(_set(cache_key, games, "gamelog"))
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-# ── Awards (playerawards) ─────────────────────────────────────────────────────
-
-@app.get("/api/player/<int:player_id>/awards")
-def get_awards(player_id):
-    cache_key = f"awards:{player_id}"
-    cached = _get(cache_key, "awards")
-    if cached:
-        return jsonify(cached)
-
-    try:
-        pa = playerawards.PlayerAwards(player_id=player_id, timeout=20)
-        awards = pa.player_awards.get_data_frame().to_dict("records")
-
-        all_star_years = sorted([
-            a["SEASON"] for a in awards if a.get("DESCRIPTION") == "All-Star"
-        ])
-        other = {}
-        for a in awards:
-            desc = a.get("DESCRIPTION", "")
-            if desc and desc != "All-Star":
-                other.setdefault(desc, []).append(a.get("SEASON", ""))
-
-        result = {"allStarYears": all_star_years, "otherAwards": other, "raw": awards}
-        return jsonify(_set(cache_key, result, "awards"))
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-# ── Player headshot proxy ─────────────────────────────────────────────────────
-# Proxies NBA CDN photos through the local server so they load reliably
-# in all browser contexts (avoids Akamai bot-detection in headless envs).
-
-_photo_cache = {}  # {player_id: bytes}
-
-PHOTO_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Referer": "https://www.nba.com/",
-    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-}
-
-@app.get("/api/photo/<int:player_id>")
-def get_photo(player_id):
-    if player_id in _photo_cache:
-        return Response(_photo_cache[player_id], mimetype="image/png",
-                        headers={"Cache-Control": "public, max-age=86400"})
-    try:
-        url = f"https://cdn.nba.com/headshots/nba/latest/260x190/{player_id}.png"
-        resp = req.get(url, headers=PHOTO_HEADERS, timeout=8)
-        if resp.status_code == 200 and resp.content:
-            _photo_cache[player_id] = resp.content
-            return Response(resp.content, mimetype="image/png",
-                            headers={"Cache-Control": "public, max-age=86400"})
-    except Exception:
-        pass
-    return Response(status=404)
-
-
-# ── Stats leaders ────────────────────────────────────────────────────────────
-
-LEADER_CATS = {
-    'PTS':  'Points',
-    'REB':  'Rebounds',
-    'AST':  'Assists',
-    'STL':  'Steals',
-    'BLK':  'Blocks',
-    'FG3M': '3-Pointers',
-}
-
-@app.get("/api/leaders")
-def get_leaders():
-    cached = _get("leaders", "leaders")
-    if cached:
-        return jsonify(cached)
-
-    result = {}
-    for stat, label in LEADER_CATS.items():
-        try:
-            ll = leagueleaders.LeagueLeaders(
-                league_id='00',
-                per_mode48='PerGame',
-                stat_category_abbreviation=stat,
-                season=CURRENT_SEASON,
-                season_type_all_star='Regular Season',
-                timeout=20,
-            )
-            df = ll.league_leaders.get_data_frame().head(10)
-            result[stat] = {
-                "label":   label,
-                "players": df.to_dict('records'),
-            }
-            time.sleep(0.4)  # respect rate limits between calls
-        except Exception as e:
-            print(f"[WARN] leaders/{stat} failed: {e}")
-            result[stat] = {"label": label, "players": []}
-
-    return jsonify(_set("leaders", result, "leaders"))
-
-
-# ── Standings → teams by conference / division ────────────────────────────────
-
-def _fetch_standings():
-    """Live standings, by team. Raises on failure."""
-    cached = _get("standings", "standings")
-    if cached:
-        return cached
-
-    st = leaguestandingsv3.LeagueStandingsV3(
-        league_id='00',
-        season=CURRENT_SEASON,
-        season_type='Regular Season',
-        timeout=20,
-    )
-    df = st.standings.get_data_frame()
-    # Build abbreviation lookup from static data (standings has no abbr column)
-    abbr_map = {t["id"]: t["abbreviation"] for t in static_teams.get_teams()}
-    teams = []
-    for _, r in df.iterrows():
-        tid = int(r["TeamID"])
-        teams.append({
-            "id":           tid,
-            "city":         r["TeamCity"],
-            "name":         r["TeamName"],
-            "abbreviation": abbr_map.get(tid, ""),
-            "conference":   r["Conference"],
-            "division":     r["Division"],
-            "wins":         int(r["WINS"]),
-            "losses":       int(r["LOSSES"]),
-            "win_pct":      round(float(r["WinPCT"]), 3),
-            "ppg":          round(float(r.get("PointsPG", 0)), 1),
-            "opp_ppg":      round(float(r.get("OppPointsPG", 0)), 1),
-            "diff_ppg":     round(float(r.get("DiffPointsPG", 0)), 1),
-            "l10":          r.get("L10", ""),
-            "streak":       r.get("strCurrentStreak", ""),
-            "playoff_seed": int(r["PlayoffSeeding"]) if r.get("PlayoffSeeding") and str(r["PlayoffSeeding"]) not in ("nan","None","") else 0,
-        })
-    return _set("standings", teams, "standings")
-
-
-@app.get("/api/standings")
-def get_standings():
-    try:
-        return jsonify(_fetch_standings())
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-# ── Schedule: regular season (recent) + full playoffs ────────────────────────
-
-def _parse_games(df, season_type):
-    """Collapse team-per-row into one row per game.
-
-    If season_type is None, it's derived per-row from SEASON_ID (prefix
-    "4" = Playoffs, else Regular Season) — needed when a query mixes both.
-    """
-    games = {}
-    for _, r in df.iterrows():
-        gid = r["GAME_ID"]
-        if gid not in games:
-            st = season_type
-            if st is None:
-                st = "Playoffs" if str(r.get("SEASON_ID", "")).startswith("4") else "Regular Season"
-            games[gid] = {
-                "game_id":     gid,
-                "date":        r["GAME_DATE"],
-                "season_type": st,
-                "home_abbr":   "",
-                "away_abbr":   "",
-                "home_score":  None,
-                "away_score":  None,
-            }
-        matchup = r.get("MATCHUP", "")
-        pts = int(r["PTS"]) if r["PTS"] is not None and str(r["PTS"]) != "nan" else None
-        if "vs." in matchup:                       # home
-            games[gid]["home_abbr"]  = r["TEAM_ABBREVIATION"]
-            games[gid]["home_score"] = pts
-        elif "@" in matchup:                       # away
-            games[gid]["away_abbr"]  = r["TEAM_ABBREVIATION"]
-            games[gid]["away_score"] = pts
-    return list(games.values())
-
-
-@app.get("/api/schedule")
-def get_schedule():
-    cached = _get("schedule", "schedule")
-    if cached:
-        return jsonify(cached)
-
-    result = {"regular": [], "playoffs": []}
-
-    # Regular season: recent 100 games (last team-rows = last 50 games)
-    try:
-        gf = leaguegamefinder.LeagueGameFinder(
-            league_id_nullable='00',
-            season_nullable=CURRENT_SEASON,
-            season_type_nullable='Regular Season',
-            timeout=25,
-        )
-        df = gf.get_data_frames()[0].head(200)  # 200 team-rows ≈ 100 games
-        result["regular"] = sorted(
-            _parse_games(df, "Regular Season"),
-            key=lambda g: g["date"], reverse=True
-        )
-        time.sleep(0.5)
-    except Exception as e:
-        print(f"[WARN] schedule/regular failed: {e}")
-
-    # Full playoffs
-    try:
-        gf2 = leaguegamefinder.LeagueGameFinder(
-            league_id_nullable='00',
-            season_nullable=CURRENT_SEASON,
-            season_type_nullable='Playoffs',
-            timeout=25,
-        )
-        df2 = gf2.get_data_frames()[0]
-        result["playoffs"] = sorted(
-            _parse_games(df2, "Playoffs"),
-            key=lambda g: g["date"], reverse=True
-        )
-    except Exception as e:
-        print(f"[WARN] schedule/playoffs failed: {e}")
-
-    return jsonify(_set("schedule", result, "schedule"))
-
-
-# ── Playoffs bracket ──────────────────────────────────────────────────────────
-# Groups playoff games into best-of-7 series, then buckets series into rounds.
-# East/West rounds 1–3 are intra-conference, so they're bucketed independently
-# by start date (conferences don't finish their rounds in lockstep); the one
-# series whose two teams sit in different conferences is the NBA Finals.
-
-ROUND_NAMES = ["First Round", "Conference Semifinals", "Conference Finals"]
-
-@app.get("/api/playoffs/bracket")
-def get_playoffs_bracket():
-    cached = _get("bracket", "schedule")
-    if cached:
-        return jsonify(cached)
-
-    try:
-        seed_map = {t["abbreviation"]: t for t in _fetch_standings()}
-    except Exception:
-        seed_map = {}
-
-    try:
-        gf = leaguegamefinder.LeagueGameFinder(
-            league_id_nullable='00',
-            season_nullable=CURRENT_SEASON,
-            season_type_nullable='Playoffs',
-            timeout=25,
-        )
-        df = gf.get_data_frames()[0]
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-    games = _parse_games(df, "Playoffs")
-
-    series_by_pair = {}
-    for g in games:
-        if not g["home_abbr"] or not g["away_abbr"]:
-            continue
-        pair = tuple(sorted([g["home_abbr"], g["away_abbr"]]))
-        s = series_by_pair.setdefault(pair, {"teams": pair, "games": [], "start_date": g["date"]})
-        s["games"].append(g)
-        if g["date"] < s["start_date"]:
-            s["start_date"] = g["date"]
-
-    def conf_of(abbr):
-        return seed_map.get(abbr, {}).get("conference", "")
-
-    def build_series(s):
-        a, b = s["teams"]
-        wins = {a: 0, b: 0}
-        for g in s["games"]:
-            if g["home_score"] is None or g["away_score"] is None:
-                continue
-            winner = g["home_abbr"] if g["home_score"] > g["away_score"] else g["away_abbr"]
-            if winner in wins:
-                wins[winner] += 1
-        leader = a if wins[a] >= wins[b] else b
-        is_final = wins[leader] >= 4
-
-        def team_info(abbr):
-            t = seed_map.get(abbr, {})
-            return {
-                "abbreviation": abbr,
-                "seed":         t.get("playoff_seed", 0),
-                "wins":         wins[abbr],
-            }
-
-        return {
-            "teamA":     team_info(a),
-            "teamB":     team_info(b),
-            "winner":    leader if is_final else None,
-            "isFinal":   is_final,
-            "startDate": s["start_date"],
-        }
-
-    finals_series, east_series, west_series = [], [], []
-    for s in series_by_pair.values():
-        a, b = s["teams"]
-        ca, cb = conf_of(a), conf_of(b)
-        if ca and cb and ca != cb:
-            finals_series.append(s)
-        elif ca == "East":
-            east_series.append(s)
-        elif ca == "West":
-            west_series.append(s)
-
-    east_series.sort(key=lambda s: s["start_date"])
-    west_series.sort(key=lambda s: s["start_date"])
-
-    rounds = []
-    offset = 0
-    for size, name in zip([4, 2, 1], ROUND_NAMES):
-        rounds.append({
-            "name": name,
-            "east": [build_series(s) for s in east_series[offset:offset + size]],
-            "west": [build_series(s) for s in west_series[offset:offset + size]],
-        })
-        offset += size
-
-    finals_series.sort(key=lambda s: s["start_date"])
-    rounds.append({
-        "name":   "NBA Finals",
-        "finals": [build_series(s) for s in finals_series],
-    })
-
-    return jsonify(_set("bracket", rounds, "schedule"))
-
-
-# ── Team roster (commonteamroster) ───────────────────────────────────────────
-
-def _roster_from_allplayers(team_id, team_info):
-    """Build a basic roster from commonallplayers or static data as a fallback."""
-    abbr = team_info.get("abbreviation", "")
-
-    # Prefer the already-cached all-players response (no extra network call)
-    cached_all = _get("players", "players")
-    if cached_all and abbr:
-        players = [
-            {"id": p["id"], "name": p["full_name"],
-             "num": "", "position": "", "height": "", "weight": "", "age": None, "exp": ""}
-            for p in cached_all
-            if p.get("team_abbreviation") == abbr
-        ]
-        if players:
-            return players
-
-    # Live fallback: fetch commonallplayers filtered to this team
-    try:
-        cap = commonallplayers.CommonAllPlayers(is_only_current_season=1, timeout=25)
-        df = cap.common_all_players.get_data_frame()
-        team_df = df[df["TEAM_ID"] == team_id]
-        return [
-            {"id": int(r["PERSON_ID"]), "name": r["DISPLAY_FIRST_LAST"],
-             "num": "", "position": "", "height": "", "weight": "", "age": None, "exp": ""}
-            for _, r in team_df.iterrows()
-        ]
-    except Exception as e2:
-        print(f"[WARN] allplayers fallback also failed ({e2})")
-        return []
+        for r in parallel(load_roster, TEAM_ABBR)
+        for p in r["players"]
+    ]
+    return reply(players, 3600)
 
 
 @app.get("/api/team/<int:team_id>/roster")
 def get_team_roster(team_id):
-    cache_key = f"roster:{team_id}"
-    cached = _get(cache_key, "player")
-    if cached:
-        return jsonify(cached)
-
-    team_info = next((t for t in static_teams.get_teams() if t["id"] == team_id), {})
-
-    # Try the full roster endpoint (jersey numbers, positions, heights)
-    seasons_to_try = dict.fromkeys([CURRENT_SEASON, "2024-25", "2023-24"])  # deduplicated
-    for season in seasons_to_try:
-        try:
-            ctr = commonteamroster.CommonTeamRoster(
-                team_id=team_id, season=season, timeout=20,
-            )
-            df = ctr.common_team_roster.get_data_frame()
-            if df.empty:
-                continue
-            players = [
-                {
-                    "id":       int(row["PLAYER_ID"]),
-                    "name":     row["PLAYER"],
-                    "num":      str(row.get("NUM", "") or ""),
-                    "position": str(row.get("POSITION", "") or ""),
-                    "height":   str(row.get("HEIGHT", "") or ""),
-                    "weight":   str(row.get("WEIGHT", "") or ""),
-                    "age":      row.get("AGE", ""),
-                    "exp":      str(row.get("EXP", "") or ""),
-                }
-                for _, row in df.iterrows()
-            ]
-            result = {"team": team_info, "players": players}
-            return jsonify(_set(cache_key, result, "player"))
-        except Exception as e:
-            print(f"[WARN] commonteamroster failed for team {team_id} season {season}: {e}")
-
-    # Fallback: build roster from commonallplayers (no jersey/position/height)
-    print(f"[INFO] Using allplayers fallback roster for team {team_id}")
-    players = _roster_from_allplayers(team_id, team_info)
-    result = {"team": team_info, "players": players}
-    if players:
-        _set(cache_key, result, "player")
-    return jsonify(result)
+    if str(team_id) not in TEAM_ABBR:
+        raise NotFound("Team not found")
+    return reply(load_roster(team_id), 3600)
 
 
-# ── Box score (boxscoretraditionalv3) ────────────────────────────────────────
-# Full per-game stat lines for both teams, plus team totals. Used by the
-# "click a game" box score view on the schedule and team pages.
-# V3 columns are camelCase; normalised to the UPPER_SNAKE shape the frontend
-# already expects from the rest of this API (e.g. /career, /gamelog).
+# ── Player profile ────────────────────────────────────────────────────────────
 
-PLAYER_COL_MAP = {
-    "personId": "PLAYER_ID", "position": "START_POSITION", "minutes": "MIN",
-    "fieldGoalsMade": "FGM", "fieldGoalsAttempted": "FGA", "fieldGoalsPercentage": "FG_PCT",
-    "threePointersMade": "FG3M", "threePointersAttempted": "FG3A", "threePointersPercentage": "FG3_PCT",
-    "freeThrowsMade": "FTM", "freeThrowsAttempted": "FTA", "freeThrowsPercentage": "FT_PCT",
-    "reboundsOffensive": "OREB", "reboundsDefensive": "DREB", "reboundsTotal": "REB",
-    "assists": "AST", "steals": "STL", "blocks": "BLK", "turnovers": "TO",
-    "foulsPersonal": "PF", "points": "PTS", "plusMinusPoints": "PLUS_MINUS",
-}
-TEAM_COL_MAP = {
-    "fieldGoalsMade": "FGM", "fieldGoalsAttempted": "FGA", "fieldGoalsPercentage": "FG_PCT",
-    "threePointersMade": "FG3M", "threePointersAttempted": "FG3A", "threePointersPercentage": "FG3_PCT",
-    "freeThrowsMade": "FTM", "freeThrowsAttempted": "FTA", "freeThrowsPercentage": "FT_PCT",
-    "reboundsOffensive": "OREB", "reboundsDefensive": "DREB", "reboundsTotal": "REB",
-    "assists": "AST", "steals": "STL", "blocks": "BLK", "turnovers": "TO",
-    "foulsPersonal": "PF", "points": "PTS",
-}
+@app.get("/api/player/<int:player_id>")
+def get_player(player_id):
+    def build():
+        a = fetch(f"{WEB}/athletes/{player_id}")["athlete"]
+        team = a.get("team") or {}
+        abbr = TEAM_ABBR.get(str(team.get("id")), "")
 
-def _find_game_in_schedule(game_id):
-    sched = _get("schedule", "schedule")
-    if not sched:
-        return None, None
-    for g in [*sched.get("regular", []), *sched.get("playoffs", [])]:
-        if str(g["game_id"]) == str(game_id):
-            return g["home_abbr"], g["away_abbr"]
-    return None, None
+        dob = re.fullmatch(r"(\d+)/(\d+)/(\d{4})", a.get("displayDOB") or "")
+        birthdate = (
+            f"{dob[3]}-{int(dob[2]):02d}-{int(dob[1]):02d}T00:00:00" if dob else None
+        )
+        draft = re.match(r"(\d{4}): Rd (\d+), Pk (\d+)", a.get("displayDraft") or "")
+        exp_text = a.get("displayExperience") or ""
+        nth_season = re.match(r"\d+", exp_text)
+        if nth_season:
+            experience = int(nth_season[0]) - 1
+        else:
+            experience = 0 if exp_text == "Rookie" else None
+
+        stats = {
+            s["name"]: s.get("value")
+            for s in (a.get("statsSummary") or {}).get("statistics", [])
+        }
+        return {
+            "info": {
+                "display_first_last": a.get("displayName", ""),
+                "first_name":         a.get("firstName", ""),
+                "last_name":          a.get("lastName", ""),
+                "team_abbreviation":  abbr,
+                "team_city":          team.get("location", "") if abbr else "",
+                "team_name":          team.get("name", "") if abbr else "",
+                "rosterstatus":       "Active" if a.get("active") else "Inactive",
+                "jersey":             a.get("jersey"),
+                "position":           (a.get("position") or {}).get("displayName", ""),
+                "height":             a.get("displayHeight"),
+                "weight":             (a.get("displayWeight") or "").replace(" lbs", ""),
+                "birthdate":          birthdate,
+                "birthplace":         a.get("displayBirthPlace"),
+                "school":             (a.get("college") or {}).get("name"),
+                "season_exp":         experience,
+                "draft_year":         draft[1] if draft else None,
+                "draft_round":        draft[2] if draft else None,
+                "draft_number":       draft[3] if draft else None,
+            },
+            "headline": {
+                "pts": stats.get("avgPoints"),
+                "reb": stats.get("avgRebounds"),
+                "ast": stats.get("avgAssists"),
+            },
+        }
+    return reply(cached(f"player:{player_id}", 1800, build), 1800)
 
 
-@app.get("/api/game/<game_id>/boxscore")
-def get_boxscore(game_id):
-    cache_key = f"boxscore:{game_id}"
-    cached = _get(cache_key, "boxscore")
-    if cached:
-        return jsonify(cached)
+# ── Career stats ──────────────────────────────────────────────────────────────
 
-    try:
-        bs = boxscoretraditionalv3.BoxScoreTraditionalV3(game_id=game_id, timeout=20)
-        player_df = bs.player_stats.get_data_frame()
-        team_df   = bs.team_stats.get_data_frame()
+def load_career(player_id):
+    def build():
+        data = fetch(f"{WEB}/athletes/{player_id}/stats")
+        averages = next(
+            (c for c in data.get("categories", []) if c["name"] == "averages"), None
+        )
+        if not averages:
+            return {"seasons": [], "careerTotals": {}}
 
-        if team_df.empty:
-            return jsonify({"error": "Box score not available for this game yet"}), 404
-
-        home_abbr, away_abbr = _find_game_in_schedule(game_id)
-
-        def team_block(row):
-            abbr = row["teamTricode"]
-            players = player_df[
-                (player_df["teamId"] == row["teamId"]) & (player_df["minutes"] != "")
-            ]
-            player_rows = []
-            for _, p in players.iterrows():
-                rec = {dst: p[src] for src, dst in PLAYER_COL_MAP.items() if src in p.index}
-                rec["PLAYER_NAME"] = f"{p['firstName']} {p['familyName']}".strip()
-                player_rows.append(rec)
-            totals = {dst: row[src] for src, dst in TEAM_COL_MAP.items() if src in row.index}
+        def line(values):
+            s = dict(zip(averages["names"], values))
             return {
-                "team_id": int(row["teamId"]),
-                "abbr":    abbr,
-                "city":    row.get("teamCity", ""),
-                "name":    row.get("teamName", ""),
-                "totals":  totals,
-                "players": player_rows,
+                "GP":      whole(s.get("gamesPlayed")),
+                "MIN":     num(s.get("avgMinutes")),
+                "PTS":     num(s.get("avgPoints")),
+                "REB":     num(s.get("avgRebounds")),
+                "AST":     num(s.get("avgAssists")),
+                "STL":     num(s.get("avgSteals")),
+                "BLK":     num(s.get("avgBlocks")),
+                "FG_PCT":  fraction(s.get("fieldGoalPct")),
+                "FG3_PCT": fraction(s.get("threePointFieldGoalPct")),
+                "FT_PCT":  fraction(s.get("freeThrowPct")),
             }
 
-        teams = [team_block(r) for _, r in team_df.iterrows()]
-        if home_abbr and away_abbr:
-            order = {away_abbr: 0, home_abbr: 1}
-            teams.sort(key=lambda t: order.get(t["abbr"], 2))
+        seasons = []
+        for row in averages.get("statistics", []):
+            # A traded player's combined season row has no team id.
+            team_id = row.get("teamId")
+            slug = row.get("teamSlug") or ""
+            abbr = TEAM_ABBR.get(str(team_id)) or slug[:3].upper() if team_id else "TOT"
+            seasons.append({
+                "SEASON_ID": season_label(row["season"]["year"]),
+                "SEASON_YEAR": row["season"]["year"],
+                "TEAM_ABBREVIATION": abbr,
+                **line(row["stats"]),
+            })
+        totals = averages.get("totals")
+        return {"seasons": seasons, "careerTotals": line(totals) if totals else {}}
+    return cached(f"career:{player_id}", 1800, build)
 
-        result = {
-            "game_id":   game_id,
-            "home_abbr": home_abbr,
-            "away_abbr": away_abbr,
-            "teams":     teams,
+
+@app.get("/api/player/<int:player_id>/career")
+def get_career(player_id):
+    return reply(load_career(player_id), 1800)
+
+
+def load_season_stats(player_id, year):
+    """Every regular-season stat ESPN has for one player-season, by name."""
+    def build():
+        try:
+            data = fetch(
+                f"{CORE}/seasons/{year}/types/{REGULAR}/athletes/{player_id}/statistics"
+            )
+        except NotFound:
+            return {}
+        return {
+            s["name"]: s.get("value")
+            for c in data["splits"]["categories"] for s in c["stats"]
         }
-        return jsonify(_set(cache_key, result, "boxscore"))
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    ttl = 1800 if year >= current_season() else 24 * 3600
+    return cached(f"season:{player_id}:{year}", ttl, build)
 
 
-# ── Per-team games + season player averages ──────────────────────────────────
-# Powers the "Schedule" and "Stats" tabs on a team's page.
+@app.get("/api/player/<int:player_id>/advanced")
+def get_advanced(player_id):
+    years = sorted({s["SEASON_YEAR"] for s in load_career(player_id)["seasons"]})
 
-def _parse_team_games(df):
-    """One row per game for a single team's perspective (leaguegamefinder
-    filtered by team_id_nullable returns one row per game, not two)."""
+    def row(year):
+        s = load_season_stats(player_id, year)
+        games, plus_minus = s.get("gamesPlayed"), s.get("plusMinus")
+        return {
+            "GROUP_VALUE": season_label(year),
+            "PER":         s.get("PER"),
+            # ESPN gives the season total; older seasons have none.
+            "PLUS_MINUS":  plus_minus / games if games and plus_minus is not None else None,
+        }
+    return reply(parallel(row, years), 1800)
+
+
+@app.get("/api/player/<int:player_id>/shooting")
+def get_shooting(player_id):
+    """Two-point and three-point shooting for the latest season with shots."""
+    def split(s, kind):
+        made = int(s.get(f"{kind}PointFieldGoalsMade") or 0)
+        tried = int(s.get(f"{kind}PointFieldGoalsAttempted") or 0)
+        return {"fgm": made, "fga": tried, "pct": round(made / tried, 3) if tried else None}
+
+    years = sorted({s["SEASON_YEAR"] for s in load_career(player_id)["seasons"]})
+    for year in reversed(years[-3:]):
+        s = load_season_stats(player_id, year)
+        two, three = split(s, "two"), split(s, "three")
+        if two["fga"] or three["fga"]:
+            return reply({"season": season_label(year), "two": two, "three": three}, 1800)
+    raise NotFound("No shooting data for this player")
+
+
+# ── Game log ──────────────────────────────────────────────────────────────────
+
+@app.get("/api/player/<int:player_id>/gamelog")
+def get_gamelog(player_id):
+    match = re.match(r"(\d{4})-\d{2}$", request.args.get("season", ""))
+    year = int(match[1]) + 1 if match else current_season()
+
+    def build():
+        data = fetch(f"{WEB}/athletes/{player_id}/gamelog", season=year)
+        names, events = data.get("names", []), data.get("events", {})
+        games = []
+        for season_type in data.get("seasonTypes", []):
+            if "Regular Season" not in season_type.get("displayName", ""):
+                continue
+            for category in season_type["categories"]:
+                for played in category.get("events", []):
+                    ev = events.get(played["eventId"])
+                    if not ev:
+                        continue
+                    s = dict(zip(names, played["stats"]))
+                    own = TEAM_ABBR.get(str(ev["team"]["id"]), ev["team"].get("abbreviation", ""))
+                    opp = TEAM_ABBR.get(str(ev["opponent"]["id"]), ev["opponent"].get("abbreviation", ""))
+                    games.append({
+                        "GAME_ID":  played["eventId"],
+                        "_when":    ev["gameDate"],
+                        "GAME_DATE": datetime.strptime(
+                            et_date(ev["gameDate"]), "%Y-%m-%d").strftime("%b %d, %Y"),
+                        "MATCHUP":  f"{own} {'@' if ev['atVs'] == '@' else 'vs.'} {opp}",
+                        "WL":       ev.get("gameResult"),
+                        "MIN":      whole(s.get("minutes")),
+                        "PTS":      whole(s.get("points")),
+                        "REB":      whole(s.get("totalRebounds")),
+                        "AST":      whole(s.get("assists")),
+                        "STL":      whole(s.get("steals")),
+                        "BLK":      whole(s.get("blocks")),
+                    })
+        games.sort(key=lambda g: g.pop("_when"), reverse=True)
+        return games
+    return reply(cached(f"gamelog:{player_id}:{year}", 300, build), 300)
+
+
+# ── Awards ────────────────────────────────────────────────────────────────────
+
+AWARD_NAMES = {"MVP": "Most Valuable Player"}
+
+
+@app.get("/api/player/<int:player_id>/awards")
+def get_awards(player_id):
+    def build():
+        data = fetch(f"{WEB}/athletes/{player_id}/bio")
+        return {
+            AWARD_NAMES.get(a["name"], a["name"]): a.get("seasons", [])
+            for a in data.get("awards", [])
+        }
+    return reply({"otherAwards": cached(f"awards:{player_id}", 6 * 3600, build)}, 6 * 3600)
+
+
+# ── Stats leaders ─────────────────────────────────────────────────────────────
+
+LEADER_CATS = {
+    "PTS":  ("Points",     "offensive", "avgPoints"),
+    "REB":  ("Rebounds",   "general",   "avgRebounds"),
+    "AST":  ("Assists",    "offensive", "avgAssists"),
+    "STL":  ("Steals",     "defensive", "avgSteals"),
+    "BLK":  ("Blocks",     "defensive", "avgBlocks"),
+    "FG3M": ("3-Pointers", "offensive", "avgThreePointFieldGoalsMade"),
+}
+
+
+@app.get("/api/leaders")
+def get_leaders():
+    def one(item):
+        key, (label, group, stat) = item
+        data = fetch(
+            f"{WEB}/statistics/byathlete", season=current_season(), seasontype=REGULAR,
+            limit=10, qualified="true", sort=f"{group}.{stat}:desc",
+        )
+        names = {c["name"]: c["names"] for c in data.get("categories", [])}
+        players = []
+        for row in data.get("athletes", []):
+            values = {
+                n: v for c in row["categories"]
+                for n, v in zip(names[c["name"]], c.get("values", []))
+            }
+            a = row["athlete"]
+            players.append({
+                "PLAYER_ID": int(a["id"]),
+                "PLAYER":    a["displayName"],
+                "TEAM":      TEAM_ABBR.get(str(a.get("teamId")), a.get("teamShortName", "")),
+                "GP":        whole(values.get("gamesPlayed")),
+                key:         values.get(stat),
+            })
+        return key, {"label": label, "players": players}
+
+    return reply(cached("leaders", 1800, lambda: dict(parallel(one, LEADER_CATS.items()))), 1800)
+
+
+# ── Standings ─────────────────────────────────────────────────────────────────
+
+def load_standings(year):
+    def build():
+        teams = []
+        for conf in fetch(STANDINGS, level=3, season=year).get("children", []):
+            for div in conf.get("children", []):
+                for entry in div["standings"]["entries"]:
+                    t = entry["team"]
+                    s = {x["name"]: x for x in entry["stats"]}
+
+                    def val(name):
+                        return s.get(name, {}).get("value") or 0
+
+                    teams.append({
+                        "id":           int(t["id"]),
+                        "city":         t.get("location", ""),
+                        "name":         t.get("name", ""),
+                        "abbreviation": TEAM_ABBR.get(str(t["id"]), t.get("abbreviation", "")),
+                        "conference":   conf["abbreviation"],
+                        "division":     div["name"],
+                        "wins":         int(val("wins")),
+                        "losses":       int(val("losses")),
+                        "win_pct":      round(val("winPercent"), 3),
+                        "ppg":          round(val("avgPointsFor"), 1),
+                        "opp_ppg":      round(val("avgPointsAgainst"), 1),
+                        "diff_ppg":     round(val("differential"), 1),
+                        "l10":          s.get("Last Ten Games", {}).get("displayValue", ""),
+                        "streak":       s.get("streak", {}).get("displayValue", ""),
+                        "playoff_seed": int(val("playoffSeed")),
+                    })
+        return teams
+    return cached(f"standings:{year}", 300, build)
+
+
+@app.get("/api/standings")
+def get_standings():
+    return reply(load_standings(current_season()), 300)
+
+
+# ── Schedule ──────────────────────────────────────────────────────────────────
+
+def parse_event(event, season_type):
+    """One finished ESPN event -> a game row, or None if it isn't one."""
+    comp = event["competitions"][0]
+    if not comp["status"]["type"].get("completed"):
+        return None
+    sides = {c["homeAway"]: c for c in comp["competitors"]}
+    home, away = sides["home"], sides["away"]
+    # Skips All-Star exhibitions, whose teams aren't NBA teams.
+    if home["team"]["id"] not in TEAM_ABBR or away["team"]["id"] not in TEAM_ABBR:
+        return None
+
+    def score(side):
+        raw = side.get("score")
+        return whole(raw.get("value") if isinstance(raw, dict) else raw)
+
+    if score(home) is None or score(away) is None:
+        return None
+    return {
+        "game_id":     event["id"],
+        "date":        et_date(event["date"]),
+        "season_type": "Playoffs" if season_type == PLAYOFFS else "Regular Season",
+        "home_abbr":   TEAM_ABBR[home["team"]["id"]],
+        "away_abbr":   TEAM_ABBR[away["team"]["id"]],
+        "home_score":  score(home),
+        "away_score":  score(away),
+    }
+
+
+def newest_first(games):
+    return sorted(games, key=lambda g: (g["date"], g["game_id"]), reverse=True)
+
+
+def load_month(year, month, season_type):
+    """Finished games of one season type in a calendar month."""
+    def build():
+        data = fetch(f"{SITE}/scoreboard", dates=f"{year}{month:02d}", limit=1000)
+        games = {REGULAR: [], PLAYOFFS: []}
+        for event in data.get("events", []):
+            kind = event["season"]["type"]
+            game = parse_event(event, kind) if kind in games else None
+            if game:
+                games[kind].append(game)
+        return games
+    now = now_et()
+    months_old = (now.year - year) * 12 + now.month - month
+    ttl = 300 if months_old <= 1 else 24 * 3600
+    return cached(f"month:{year}{month:02d}", ttl, build)[season_type]
+
+
+def load_recent_regular(count=100):
+    """The latest regular-season games, walking back a month at a time."""
+    now, season = now_et(), current_season()
+    year, month = now.year, now.month
     games = []
-    for _, r in df.iterrows():
-        matchup = r.get("MATCHUP", "")
-        is_home = " vs. " in matchup
-        opp_abbr = matchup.split(" vs. " if is_home else " @ ")[-1]
-        team_abbr = r["TEAM_ABBREVIATION"]
-        season_type = "Playoffs" if str(r.get("SEASON_ID", "")).startswith("4") else "Regular Season"
+    while len(games) < count and (year, month) >= (season - 1, 10):
+        games += load_month(year, month, REGULAR)
+        year, month = (year, month - 1) if month > 1 else (year - 1, 12)
+    return newest_first(games)[:count]
 
-        own_pts = r["PTS"]
-        own_pts = int(own_pts) if own_pts is not None and str(own_pts) != "nan" else None
-        pm = r.get("PLUS_MINUS")
-        opp_pts = int(own_pts - pm) if own_pts is not None and pm is not None and str(pm) != "nan" else None
 
-        games.append({
-            "game_id":     r["GAME_ID"],
-            "date":        r["GAME_DATE"],
-            "season_type": season_type,
-            "home_abbr":   team_abbr if is_home else opp_abbr,
-            "away_abbr":   opp_abbr if is_home else team_abbr,
-            "home_score":  own_pts if is_home else opp_pts,
-            "away_score":  opp_pts if is_home else own_pts,
-        })
-    return sorted(games, key=lambda g: g["date"], reverse=True)
+def load_playoffs():
+    """(season year, games) for the latest season whose playoffs have begun."""
+    season, now = current_season(), now_et()
+    if now >= datetime(season, 4, 1, tzinfo=timezone.utc):
+        candidates = [season, season - 1]
+    else:
+        candidates = [season - 1]
+    for year in candidates:
+        months = parallel(lambda m: load_month(year, m, PLAYOFFS), (4, 5, 6))
+        games = newest_first(g for month in months for g in month)
+        if games:
+            return year, games
+    return season, []
+
+
+@app.get("/api/schedule")
+def get_schedule():
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        regular = pool.submit(load_recent_regular)
+        playoffs = pool.submit(load_playoffs)
+        year, playoff_games = playoffs.result()
+        return reply({
+            "regular":         regular.result(),
+            "playoffs":        playoff_games,
+            "playoffs_season": season_label(year),
+        }, 300)
 
 
 @app.get("/api/team/<int:team_id>/games")
 def get_team_games(team_id):
-    cache_key = f"teamgames:{team_id}"
-    cached = _get(cache_key, "teamgames")
-    if cached:
-        return jsonify(cached)
+    if str(team_id) not in TEAM_ABBR:
+        raise NotFound("Team not found")
 
-    try:
-        gf = leaguegamefinder.LeagueGameFinder(
-            league_id_nullable='00',
-            season_nullable=CURRENT_SEASON,
-            team_id_nullable=team_id,
-            timeout=25,
-        )
-        df = gf.get_data_frames()[0]
-        games = _parse_team_games(df)
-        return jsonify(_set(cache_key, games, "teamgames"))
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    def one(kind):
+        data = fetch(f"{SITE}/teams/{team_id}/schedule", season=current_season(), seasontype=kind)
+        return [g for g in (parse_event(e, kind) for e in data.get("events", [])) if g]
 
+    def build():
+        return newest_first(g for games in parallel(one, (REGULAR, PLAYOFFS)) for g in games)
+    return reply(cached(f"teamgames:{team_id}", 300, build), 300)
+
+
+# ── Playoffs bracket ──────────────────────────────────────────────────────────
+# Groups playoff games into series, then buckets series into rounds. East/West
+# rounds 1-3 are intra-conference and are bucketed by start date; the series
+# whose teams sit in different conferences is the NBA Finals.
+
+ROUND_SIZES = [("First Round", 4), ("Conference Semifinals", 2), ("Conference Finals", 1)]
+
+
+@app.get("/api/playoffs/bracket")
+def get_playoffs_bracket():
+    year, games = load_playoffs()
+    teams = {t["abbreviation"]: t for t in load_standings(year)}
+
+    grouped = {}
+    for g in games:
+        grouped.setdefault(tuple(sorted((g["home_abbr"], g["away_abbr"]))), []).append(g)
+
+    by_conf = {"East": [], "West": [], "Finals": []}
+    for (a, b), played in grouped.items():
+        wins = {a: 0, b: 0}
+        for g in played:
+            wins[g["home_abbr"] if g["home_score"] > g["away_score"] else g["away_abbr"]] += 1
+        leader = max(wins, key=wins.get)
+        final = wins[leader] >= 4
+
+        def side(abbr):
+            return {
+                "abbreviation": abbr,
+                "seed":         teams[abbr]["playoff_seed"],
+                "wins":         wins[abbr],
+            }
+
+        conf_a, conf_b = teams[a]["conference"], teams[b]["conference"]
+        by_conf[conf_a if conf_a == conf_b else "Finals"].append({
+            "teamA":     side(a),
+            "teamB":     side(b),
+            "winner":    leader if final else None,
+            "isFinal":   final,
+            "startDate": min(g["date"] for g in played),
+        })
+    for series in by_conf.values():
+        series.sort(key=lambda s: s["startDate"])
+
+    rounds, start = [], 0
+    for name, size in ROUND_SIZES:
+        rounds.append({
+            "name": name,
+            "east": by_conf["East"][start:start + size],
+            "west": by_conf["West"][start:start + size],
+        })
+        start += size
+    rounds.append({"name": "NBA Finals", "finals": by_conf["Finals"]})
+    return reply({"season": season_label(year), "rounds": rounds}, 300)
+
+
+# ── Box score ─────────────────────────────────────────────────────────────────
+
+BOX_KEYS = {
+    "points": "PTS", "rebounds": "REB", "assists": "AST", "turnovers": "TO",
+    "steals": "STL", "blocks": "BLK", "offensiveRebounds": "OREB",
+    "defensiveRebounds": "DREB", "fouls": "PF", "plusMinus": "PLUS_MINUS",
+    "minutes": "MIN",
+}
+BOX_SPLITS = {
+    "fieldGoalsMade-fieldGoalsAttempted": "FG",
+    "threePointFieldGoalsMade-threePointFieldGoalsAttempted": "FG3",
+    "freeThrowsMade-freeThrowsAttempted": "FT",
+}
+
+
+@app.get("/api/game/<int:game_id>/boxscore")
+def get_boxscore(game_id):
+    def build():
+        data = fetch(f"{SITE}/summary", event=game_id)
+        blocks = data.get("boxscore", {}).get("players") or []
+        if not blocks:
+            raise NotFound("Box score not available for this game yet")
+
+        sides = {
+            c["id"]: c["homeAway"]
+            for c in data["header"]["competitions"][0]["competitors"]
+        }
+        teams = []
+        for block in blocks:
+            table = block["statistics"][0]
+
+            def line(values):
+                out = {}
+                for key, value in zip(table["keys"], values):
+                    if key in BOX_SPLITS:
+                        name = BOX_SPLITS[key]
+                        out[f"{name}M"], out[f"{name}A"] = made_attempted(value)
+                    elif key in BOX_KEYS:
+                        out[BOX_KEYS[key]] = whole(value)
+                return out
+
+            t = block["team"]
+            teams.append({
+                "team_id": int(t["id"]),
+                "abbr":    TEAM_ABBR.get(t["id"], t.get("abbreviation", "")),
+                "city":    t.get("location", ""),
+                "name":    t.get("name", ""),
+                "side":    sides.get(t["id"]),
+                "totals":  line(table["totals"]),
+                "players": [
+                    {
+                        "PLAYER_ID":      int(p["athlete"]["id"]),
+                        "PLAYER_NAME":    p["athlete"]["displayName"],
+                        "START_POSITION": p["athlete"].get("position", {}).get("abbreviation", "")
+                                          if p.get("starter") else "",
+                        **line(p["stats"]),
+                    }
+                    for p in table["athletes"] if p.get("stats")
+                ],
+            })
+        teams.sort(key=lambda t: t["side"] == "home")
+        return {"game_id": str(game_id), "teams": teams}
+    return reply(cached(f"boxscore:{game_id}", 600, build), 600)
+
+
+# ── Team player averages ──────────────────────────────────────────────────────
 
 @app.get("/api/team/<int:team_id>/stats")
 def get_team_stats(team_id):
-    cache_key = f"teamstats:{team_id}"
-    cached = _get(cache_key, "teamstats")
-    if cached:
-        return jsonify(cached)
+    if str(team_id) not in TEAM_ABBR:
+        raise NotFound("Team not found")
 
-    try:
-        ld = leaguedashplayerstats.LeagueDashPlayerStats(
-            team_id_nullable=team_id,
-            season=CURRENT_SEASON,
-            season_type_all_star='Regular Season',
-            per_mode_detailed='PerGame',
-            timeout=25,
+    def build():
+        data = fetch(
+            f"{SITE}/teams/{team_id}/athletes/statistics",
+            season=current_season(), seasontype=REGULAR,
         )
-        df = ld.league_dash_player_stats.get_data_frame()
-        cols = [
-            "PLAYER_ID", "PLAYER_NAME", "GP", "MIN", "PTS", "REB", "AST",
-            "STL", "BLK", "TOV", "FG_PCT", "FG3_PCT", "FT_PCT", "PLUS_MINUS",
-        ]
-        cols = [c for c in cols if c in df.columns]
-        players = df[cols].sort_values("PTS", ascending=False).to_dict("records")
-        return jsonify(_set(cache_key, players, "teamstats"))
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-# ── Shot chart zones ─────────────────────────────────────────────────────────
-# Aggregates shot attempts by zone (paint / mid-range / three) for one season.
-# Falls back to the previous season if the current one has no data yet.
-
-PAINT_ZONES    = {'Restricted Area', 'In The Paint (Non-RA)'}
-MIDRANGE_ZONES = {'Mid-Range'}
-THREE_ZONES    = {'Left Corner 3', 'Right Corner 3', 'Above the Break 3'}
-
-def _zone_stats(df, zone_set):
-    sub   = df[df['SHOT_ZONE_BASIC'].isin(zone_set)]
-    made  = int(sub['SHOT_MADE_FLAG'].sum())
-    total = len(sub)
-    return {'fgm': made, 'fga': total, 'pct': round(made / total, 3) if total else None}
-
-
-@app.get("/api/player/<int:player_id>/shotchart")
-def get_shotchart(player_id):
-    cache_key = f"shotchart:{player_id}"
-    cached = _get(cache_key, "shotchart")
-    if cached:
-        return jsonify(cached)
-
-    for season in dict.fromkeys([CURRENT_SEASON, "2024-25", "2023-24"]):
-        try:
-            sc = shotchartdetail.ShotChartDetail(
-                player_id=player_id,
-                team_id=0,
-                season_nullable=season,
-                context_measure_simple='FGA',
-                season_type_all_star='Regular Season',
-                timeout=25,
-            )
-            df = sc.get_data_frames()[0]
-            if df.empty:
-                continue
-
-            result = {
-                'season':   season,
-                'paint':    _zone_stats(df, PAINT_ZONES),
-                'midrange': _zone_stats(df, MIDRANGE_ZONES),
-                'three':    _zone_stats(df, THREE_ZONES),
-            }
-            return jsonify(_set(cache_key, result, "shotchart"))
-        except Exception as e:
-            print(f"[WARN] shotchart failed for player {player_id} season {season}: {e}")
-
-    return jsonify({'error': 'Shot chart data unavailable'}), 500
+        players = []
+        for row in (data.get("results") or [{}])[0].get("leaders", []):
+            s = {x["name"]: x.get("value") for c in row["statistics"] for x in c["stats"]}
+            players.append({
+                "PLAYER_ID":   int(row["athlete"]["id"]),
+                "PLAYER_NAME": row["athlete"]["displayName"],
+                "GP":          whole(s.get("gamesPlayed")),
+                "MIN":         s.get("avgMinutes"),
+                "PTS":         s.get("avgPoints"),
+                "REB":         s.get("avgRebounds"),
+                "AST":         s.get("avgAssists"),
+                "STL":         s.get("avgSteals"),
+                "BLK":         s.get("avgBlocks"),
+                "TOV":         s.get("avgTurnovers"),
+                "FG_PCT":      fraction(s.get("fieldGoalPct")),
+                "FG3_PCT":     fraction(s.get("threePointFieldGoalPct")),
+                "FT_PCT":      fraction(s.get("freeThrowPct")),
+            })
+        return sorted(players, key=lambda p: p["PTS"] or 0, reverse=True)
+    return reply(cached(f"teamstats:{team_id}", 1800, build), 1800)
 
 
 # ── Health check ──────────────────────────────────────────────────────────────
 
 @app.get("/api/health")
 def health():
-    return jsonify({"status": "ok", "players": len(static_players.get_players())})
+    return jsonify({"status": "ok", "season": season_label(current_season())})
 
 
 if __name__ == "__main__":
     print("NBA Stats API backend starting on http://localhost:5062")
-    print(f"  Static players loaded: {len(static_players.get_players())}")
-    print(f"  Static teams loaded:   {len(static_teams.get_teams())}")
     app.run(port=5062, debug=False)

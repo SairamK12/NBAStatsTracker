@@ -4,6 +4,7 @@ import {
   loadAllPlayers, filterPlayers,
   loadAllTeams,   filterTeams,
   loadRecentGames, filterGames,
+  photoUrl,
 } from '../api';
 import { TEAM_THEMES } from './PlayerCard';
 import { useDebouncedValue } from '../hooks';
@@ -31,7 +32,7 @@ function PlayerAvatar({ player }) {
   }
   return (
     <div className="hi-gs-avatar">
-      <img src={`/api/photo/${player.id}`} alt="" onError={() => setFailed(true)} />
+      <img src={photoUrl(player.id)} alt="" onError={() => setFailed(true)} />
     </div>
   );
 }

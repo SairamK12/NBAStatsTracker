@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { photoUrl } from '../api';
 
 // Full 30-team palette: ink (deep), pop (accent), tint (light wash)
 export const TEAM_THEMES = {
@@ -60,7 +61,7 @@ export default function PlayerCard({ player, isFavorite, onToggleFavorite }) {
         {!imgFailed ? (
           <div className="hi-pcard-photo">
             <img
-              src={`/api/photo/${player.id}`}
+              src={photoUrl(player.id)}
               alt={player.fullName}
               onError={() => setImgFailed(true)}
             />

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { getPlayerInfo, getCareerStats, getGameLog, getPlayerAwards, getShotZones, getAdvancedSplits, CURRENT_SEASON } from '../api';
+import { getPlayerInfo, getCareerStats, getGameLog, getPlayerAwards, getShooting, getAdvancedSplits, photoUrl, CURRENT_SEASON } from '../api';
 import { TEAM_THEMES } from './PlayerCard';
 import ShotZoneChart from './ShotZoneChart';
 import CareerHistorySection from './CareerHistorySection';
@@ -31,13 +31,9 @@ function computeAge(birthdate) {
   return age;
 }
 
-// Build accolades list from awards data + All-Star years
-function buildAccolades(awards, allStarYears, otherAwards) {
+// Build accolades list from awards data
+function buildAccolades(otherAwards) {
   const list = [];
-
-  if (allStarYears.length > 0) {
-    list.push(`${allStarYears.length}× All-Star`);
-  }
 
   const awdMap = otherAwards || {};
   const order = [
@@ -181,13 +177,11 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
   const [info, setInfo]             = useState(null);
   const [headline, setHeadline]     = useState(null);
   const [gameLog, setGameLog]       = useState([]);
-  const [allStarYears, setAllStarYears] = useState([]);
   const [otherAwards, setOtherAwards]   = useState({});
-  const [careerHighs, setCareerHighs]   = useState(null);
   const [seasons, setSeasons]           = useState([]);
   const [careerTotals, setCareerTotals] = useState(null);
   const [advancedSplits, setAdvancedSplits] = useState([]);
-  const [shotZones, setShotZones]       = useState(null);
+  const [shooting, setShooting]       = useState(null);
   const [loading, setLoading]       = useState(true);
   const [error, setError]           = useState(null);
   const [imgFailed, setImgFailed]   = useState(false);
@@ -260,7 +254,7 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true); setError(null); setInfo(null);
-    setHeadline(null); setGameLog([]); setImgFailed(false); setShotZones(null);
+    setHeadline(null); setGameLog([]); setImgFailed(false); setShooting(null);
     setSeasons([]); setCareerTotals(null); setAdvancedSplits([]);
 
     async function load() {
@@ -270,7 +264,7 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
           getGameLog(id),
           getPlayerAwards(id),
           getCareerStats(id),
-          getShotZones(id),
+          getShooting(id),
           getAdvancedSplits(id),
         ]);
         if (cancelled) return;
@@ -283,15 +277,13 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
         }
         if (logRes.status === 'fulfilled')    setGameLog(logRes.value);
         if (awardsRes.status === 'fulfilled') {
-          setAllStarYears(awardsRes.value.allStarYears);
           setOtherAwards(awardsRes.value.otherAwards);
         }
         if (careerRes.status === 'fulfilled') {
-          setCareerHighs(careerRes.value.careerHighs);
           setSeasons(careerRes.value.seasons);
           setCareerTotals(careerRes.value.careerTotals);
         }
-        if (shotRes.status === 'fulfilled' && !shotRes.value.error) setShotZones(shotRes.value);
+        if (shotRes.status === 'fulfilled' && !shotRes.value.error) setShooting(shotRes.value);
         if (advRes.status === 'fulfilled') setAdvancedSplits(advRes.value);
       } catch (err) {
         if (!cancelled) setError(err.message);
@@ -348,7 +340,7 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
     : 'Undrafted';
   const expStr  = info.SEASON_EXP != null ? `${info.SEASON_EXP} Year${info.SEASON_EXP !== 1 ? 's' : ''}` : '—';
 
-  const accolades = buildAccolades(null, allStarYears, otherAwards);
+  const accolades = buildAccolades(otherAwards);
 
   const favoured = isFavorite(playerId);
   const favPlayer = {
@@ -395,7 +387,7 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
         <div className="hi-hero-photo-full" aria-hidden={imgFailed}>
           {!imgFailed ? (
             <img
-              src={`/api/photo/${playerId}`}
+              src={photoUrl(playerId)}
               alt={info.DISPLAY_FIRST_LAST}
               onError={() => setImgFailed(true)}
             />
@@ -476,13 +468,10 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
           <dl className="hi-bio-table scroll-reveal">
             <div className="hi-bio-row"><dt>Born</dt>      <dd>{born}</dd></div>
             <div className="hi-bio-row"><dt>Age</dt>       <dd>{age != null ? `${age} years` : '—'}</dd></div>
-            <div className="hi-bio-row"><dt>Country</dt>   <dd>{info.COUNTRY || '—'}</dd></div>
+            <div className="hi-bio-row"><dt>Birthplace</dt><dd>{info.BIRTHPLACE || '—'}</dd></div>
             <div className="hi-bio-row"><dt>School</dt>    <dd>{info.SCHOOL  || '—'}</dd></div>
             <div className="hi-bio-row"><dt>Experience</dt><dd>{expStr}</dd></div>
             <div className="hi-bio-row"><dt>Draft</dt>     <dd>{draftStr}</dd></div>
-            {info.GREATEST_75_FLAG === 'Y' && (
-              <div className="hi-bio-row"><dt>Honours</dt><dd>NBA 75th Anniversary Team</dd></div>
-            )}
           </dl>
 
           <div className="hi-deck-right scroll-reveal delay-1">
@@ -490,22 +479,6 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
               <div className="hi-accolades">
                 <h4>Career Accolades</h4>
                 <ul>{accolades.map((a, i) => <li key={i}>{a}</li>)}</ul>
-              </div>
-            )}
-            {careerHighs && (
-              <div className="hi-accolades">
-                <h4>Career Highs (Single Game)</h4>
-                <ul>
-                  {[
-                    ['Points',   careerHighs.PTS, careerHighs.PTS_DATE],
-                    ['Rebounds', careerHighs.REB, careerHighs.REB_DATE],
-                    ['Assists',  careerHighs.AST, careerHighs.AST_DATE],
-                    ['Steals',   careerHighs.STL, careerHighs.STL_DATE],
-                    ['Blocks',   careerHighs.BLK, careerHighs.BLK_DATE],
-                  ].filter(([, v]) => v != null).map(([label, val, date]) => (
-                    <li key={label}>{val} {label}{date ? ` — ${date}` : ''}</li>
-                  ))}
-                </ul>
               </div>
             )}
           </div>
@@ -525,22 +498,18 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
             textTransform: 'uppercase', letterSpacing: '0.04em',
             color: 'var(--hi-ink-900)',
           }}>
-            Shot Zone Chart
+            Shooting by Range
           </h3>
-          {shotZones ? (
+          {shooting ? (
             <ShotZoneChart
-              zones={{ paint: shotZones.paint, midrange: shotZones.midrange, three: shotZones.three }}
-              season={shotZones.season}
+              two={shooting.two}
+              three={shooting.three}
+              season={shooting.season}
               theme={theme}
             />
           ) : (
             <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--hi-ink-400)', fontSize: 14 }}>
-              <div style={{
-                width: 32, height: 32, border: '3px solid var(--hi-line)',
-                borderTopColor: theme.pop, borderRadius: '50%',
-                animation: 'spin 0.7s linear infinite', margin: '0 auto 12px',
-              }} />
-              Loading shot data…
+              No shooting data available.
             </div>
           )}
         </div>

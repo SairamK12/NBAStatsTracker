@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import { photoUrl, CURRENT_SEASON } from '../api';
 import { TEAM_THEMES } from './PlayerCard';
 import GameList from './GameList';
 import BoxScoreModal from './BoxScoreModal';
@@ -50,7 +51,7 @@ function RosterCard({ player, theme }) {
           <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
             {!imgFailed ? (
               <img
-                src={`/api/photo/${player.id}`}
+                src={photoUrl(player.id)}
                 alt={player.name}
                 onError={() => setImgFailed(true)}
                 style={{ height: '108%', width: 'auto', objectFit: 'contain', objectPosition: 'bottom center' }}
@@ -258,7 +259,7 @@ export default function TeamPage() {
             letterSpacing: '0.1em', textTransform: 'uppercase',
             color: 'rgba(255,255,255,0.45)',
           }}>
-            {sorted.length} players · 2025–26 Roster
+            {sorted.length} players · {CURRENT_SEASON} Roster
           </p>
         </div>
       </div>
@@ -329,7 +330,7 @@ export default function TeamPage() {
               <GameList games={games} onSelectGame={setActiveGame} emptyLabel="No games found this season." />
               {games && games.length > 0 && (
                 <p style={{ padding: '12px 20px', fontSize: 11, color: 'var(--hi-ink-400)', textAlign: 'center' }}>
-                  {games.length} games · 2025–26 season · Click a finished game for the box score
+                  {games.length} games · {CURRENT_SEASON} season · Click a finished game for the box score
                 </p>
               )}
             </>

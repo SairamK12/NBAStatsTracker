@@ -96,8 +96,9 @@ export default function BracketPage() {
   );
   if (error) return <p style={{ padding: 40, color: '#e55' }}>Failed to load bracket: {error}</p>;
 
-  const confRounds  = data.filter(r => r.name !== 'NBA Finals');
-  const finalsRound = data.find(r => r.name === 'NBA Finals');
+  const { season, rounds } = data;
+  const confRounds  = rounds.filter(r => r.name !== 'NBA Finals');
+  const finalsRound = rounds.find(r => r.name === 'NBA Finals');
   const finals       = finalsRound?.finals?.[0];
 
   const westRounds = confRounds.map(r => ({ name: r.name, series: r.west }));
@@ -105,7 +106,7 @@ export default function BracketPage() {
 
   return (
     <div className="hi-search-screen">
-      <p className="hi-search-kicker">2025–26 Season · Playoffs</p>
+      <p className="hi-search-kicker">{season} Season · Playoffs</p>
       <h1 className="hi-search-title">Playoff <em>Bracket.</em></h1>
 
       {finals && (

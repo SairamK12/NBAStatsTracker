@@ -24,7 +24,7 @@ const H = TP_BOT + 110; // 362 — visible three-point zone below arc
 
 const INSIDE_THREE =
   `M ${CORNER_X},${PAD_TOP} L ${CORNER_X},${CORNER_Y}` +
-  ` A ${TP_R},${TP_R} 0 1 1 ${W - CORNER_X},${CORNER_Y}` +
+  ` A ${TP_R},${TP_R} 0 0 0 ${W - CORNER_X},${CORNER_Y}` +
   ` L ${W - CORNER_X},${PAD_TOP} Z`;
 
 function zoneColor(pct, alpha = 0.72) {
@@ -76,12 +76,10 @@ function ZoneStatCard({ label, zone, color }) {
   );
 }
 
-export default function ShotZoneChart({ zones, season, theme }) {
-  const { paint, midrange, three } = zones || {};
+export default function ShotZoneChart({ two, three, season, theme }) {
   const pop = theme?.pop || '#f97316';
 
-  const paintColor = zoneColor(paint?.pct);
-  const midColor   = zoneColor(midrange?.pct);
+  const twoColor   = zoneColor(two?.pct);
   const threeColor = zoneColor(three?.pct);
 
   return (
@@ -99,10 +97,8 @@ export default function ShotZoneChart({ zones, season, theme }) {
         {/* Zone fills — layered back-to-front */}
         {/* Three-point zone: fills the entire court area, clipped by layers above */}
         <rect x="0" y={PAD_TOP} width={W} height={H - PAD_TOP} fill={threeColor} />
-        {/* Mid-range zone: inside the three-point line */}
-        <path d={INSIDE_THREE} fill={midColor} />
-        {/* Paint zone */}
-        <rect x={136} y={PAINT_Y} width={128} height={PAINT_H} fill={paintColor} />
+        {/* Two-point zone: inside the three-point line */}
+        <path d={INSIDE_THREE} fill={twoColor} />
 
         {/* Cover top padding above baseline */}
         <rect x="0" y="0" width={W} height={PAD_TOP} fill="#0f172a" />
@@ -137,7 +133,7 @@ export default function ShotZoneChart({ zones, season, theme }) {
         {/* Three-point line — brighter and slightly thicker for visibility */}
         <path
           d={`M ${CORNER_X},${PAD_TOP} L ${CORNER_X},${CORNER_Y}` +
-             ` A ${TP_R},${TP_R} 0 1 1 ${W - CORNER_X},${CORNER_Y}` +
+             ` A ${TP_R},${TP_R} 0 0 0 ${W - CORNER_X},${CORNER_Y}` +
              ` L ${W - CORNER_X},${PAD_TOP}`}
           fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="2.5" />
 
@@ -150,15 +146,10 @@ export default function ShotZoneChart({ zones, season, theme }) {
           stroke={pop} strokeWidth="2.2" opacity="0.9" />
 
         {/* ── Zone labels inside court ── */}
-        <text x={200} y={BY + 80} textAnchor="middle"
-          fill="rgba(255,255,255,0.45)" fontSize="11" fontWeight="800"
-          fontFamily="system-ui, sans-serif" letterSpacing="0.12em">
-          PAINT
-        </text>
         <text x={200} y={PAINT_Y2 + 48} textAnchor="middle"
           fill="rgba(255,255,255,0.45)" fontSize="10" fontWeight="800"
           fontFamily="system-ui, sans-serif" letterSpacing="0.12em">
-          MID-RANGE
+          2-POINTER
         </text>
         <text x={200} y={TP_BOT + 58} textAnchor="middle"
           fill="rgba(255,255,255,0.55)" fontSize="12" fontWeight="800"
@@ -169,9 +160,8 @@ export default function ShotZoneChart({ zones, season, theme }) {
 
       {/* ── Zone stat cards (evenly spaced row) ── */}
       <div style={{ display: 'flex', gap: 10, width: '100%', maxWidth: 440 }}>
-        <ZoneStatCard label="Paint"      zone={paint}    color={paintColor} />
-        <ZoneStatCard label="Mid-Range"  zone={midrange} color={midColor}   />
-        <ZoneStatCard label="3-Pointer"  zone={three}    color={threeColor} />
+        <ZoneStatCard label="2-Pointers" zone={two}   color={twoColor} />
+        <ZoneStatCard label="3-Pointers" zone={three} color={threeColor} />
       </div>
 
       {/* Legend */}

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { photoUrl, CURRENT_SEASON } from '../api';
 
 const CATS = [
   { key: 'PTS',  label: 'Points',      unit: 'PPG' },
@@ -42,7 +43,7 @@ function PlayerRow({ rank, player, statKey, maxVal }) {
       >
         {!imgFailed ? (
           <img
-            src={`/api/photo/${player.PLAYER_ID}`}
+            src={photoUrl(player.PLAYER_ID)}
             alt={player.PLAYER}
             onError={() => setImgFailed(true)}
             style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'top' }}
@@ -96,7 +97,7 @@ export default function LeadersPage() {
 
   return (
     <div className="hi-search-screen">
-      <p className="hi-search-kicker">2025–26 Season</p>
+      <p className="hi-search-kicker">{CURRENT_SEASON} Season</p>
       <h1 className="hi-search-title">Stats <em>Leaders.</em></h1>
 
       {/* Category pills */}

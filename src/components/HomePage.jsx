@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { loadAllPlayers, filterPlayers } from '../api';
+import { loadAllPlayers, filterPlayers, CURRENT_SEASON } from '../api';
 import PlayerCard from './PlayerCard';
 
 function SearchIcon() {
@@ -56,7 +56,7 @@ export default function HomePage({ favorites, isFavorite, onToggleFavorite }) {
 
   return (
     <div className="hi-search-screen">
-      <p className="hi-search-kicker">Player Index · 2025–26 Season</p>
+      <p className="hi-search-kicker">Player Index · {CURRENT_SEASON} Season</p>
       <h1 className="hi-search-title">
         Find any <em>player.</em>
       </h1>

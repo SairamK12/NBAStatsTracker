@@ -24,7 +24,7 @@ const TABS = [
 const COLUMNS = {
   scoring:  [['PTS', 'PPG', v => fmt(v)], ['REB', 'RPG', v => fmt(v)], ['AST', 'APG', v => fmt(v)]],
   shooting: [['FG_PCT', 'FG%', pct], ['FG3_PCT', '3P%', pct], ['FT_PCT', 'FT%', pct]],
-  advanced: [['PLUS_MINUS', '+/-', v => (v != null ? (v > 0 ? `+${fmt(v)}` : fmt(v)) : '—')]],
+  advanced: [['PER', 'PER', v => fmt(v)], ['PLUS_MINUS', '+/-', v => (v != null ? (v > 0 ? `+${fmt(v)}` : fmt(v)) : '—')]],
 };
 
 // ── Bar chart: PPG by season ──────────────────────────────────────────────────
@@ -73,7 +73,7 @@ export default function CareerHistorySection({ seasons, careerTotals, advancedSp
     [seasons]
   );
 
-  // merge in +/- per season (advanced splits keyed by GROUP_VALUE, same "YYYY-YY" format)
+  // merge in PER and +/- per season (advanced splits keyed by GROUP_VALUE, same "YYYY-YY" format)
   const advByYear = useMemo(() => {
     const m = new Map();
     for (const row of advancedSplits || []) m.set(row.GROUP_VALUE, row);
@@ -81,7 +81,11 @@ export default function CareerHistorySection({ seasons, careerTotals, advancedSp
   }, [advancedSplits]);
 
   const rows = useMemo(
-    () => sorted.map(r => ({ ...r, PLUS_MINUS: advByYear.get(r.SEASON_ID)?.PLUS_MINUS ?? null })),
+    () => sorted.map(r => ({
+      ...r,
+      PER: advByYear.get(r.SEASON_ID)?.PER ?? null,
+      PLUS_MINUS: advByYear.get(r.SEASON_ID)?.PLUS_MINUS ?? null,
+    })),
     [sorted, advByYear]
   );
 
@@ -93,7 +97,6 @@ export default function CareerHistorySection({ seasons, careerTotals, advancedSp
   if (!rows.length) return null;
 
   const cols = COLUMNS[tab];
-  const hasAdvanced = tab === 'advanced' && !advancedSplits?.length;
 
   return (
     <div className="hi-ch">
@@ -115,7 +118,7 @@ export default function CareerHistorySection({ seasons, careerTotals, advancedSp
 
       {tab === 'advanced' && (
         <p className="hi-ch-note">
-          PER isn't published by the NBA stats API — showing per-game +/- instead.
+          PER is ESPN's player efficiency rating. +/- is per game and isn't available for older seasons.
         </p>
       )}
 
@@ -141,7 +144,7 @@ export default function CareerHistorySection({ seasons, careerTotals, advancedSp
                     const isBestPpg = tab === 'scoring' && key === 'PTS' && r.SEASON_ID === bestSeasonId;
                     return (
                       <td key={key} className={isBestPpg ? 'hi-ch-best' : ''}>
-                        {key === 'PLUS_MINUS' && hasAdvanced ? '—' : format(r[key])}
+                        {format(r[key])}
                       </td>
                     );
                   })}
@@ -156,7 +159,7 @@ export default function CareerHistorySection({ seasons, careerTotals, advancedSp
                 <td>{careerTotals.GP ?? '—'}</td>
                 {cols.map(([key, label, format]) => (
                   <td key={key}>
-                    {key === 'PLUS_MINUS' ? '—' : format(careerTotals[key])}
+                    {format(careerTotals[key])}
                   </td>
                 ))}
               </tr>

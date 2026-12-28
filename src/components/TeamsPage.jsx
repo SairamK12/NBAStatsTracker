@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { CURRENT_SEASON } from '../api';
 import { TEAM_THEMES } from './PlayerCard';
 
 const DIVISIONS = {
@@ -134,7 +135,7 @@ export default function TeamsPage() {
 
   return (
     <div className="hi-search-screen">
-      <p className="hi-search-kicker">2025–26 Season · Final Standings</p>
+      <p className="hi-search-kicker">{CURRENT_SEASON} Season · Standings</p>
       <h1 className="hi-search-title">NBA <em>Teams.</em></h1>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 48, marginTop: 8 }}>
