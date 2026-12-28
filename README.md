@@ -1,6 +1,4 @@
-# NBA Stats Tracker
-
-**Live site: https://basketball-stats-tracker-opal.vercel.app**
+# NBA Stats Tracker ([live site](https://basketball-stats-tracker-opal.vercel.app))
 
 Explore the current NBA season: look up players and teams, check the standings and playoff bracket, and see who leads the league. The app calls itself **HoopIndex**. It has a React frontend and a Python backend that gets its stats from ESPN's public data feeds, and it runs on Vercel.
 
