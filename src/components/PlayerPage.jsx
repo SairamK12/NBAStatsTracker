@@ -142,14 +142,12 @@ function GameCard({ lastGame, teamAbbr, teamTheme }) {
 
 function StatCard({ label, value, idx }) {
   const n = value != null ? Number(value) : null;
-  const intPart = n != null ? Math.floor(n) : '—';
-  const dec = n != null ? (n % 1).toFixed(1).slice(1) : '';
   return (
     <div className={`hi-statcard s${idx}`}>
       <div className="sc-label">{label}</div>
       <div className="sc-rule" />
       <div className="sc-val">
-        {intPart}{dec}
+        {fmt(n)}
         {n != null && <sup>▲</sup>}
       </div>
     </div>

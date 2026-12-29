@@ -132,8 +132,8 @@ function WinProbBar({ teamA, teamB, probA, probB, colorA, colorB }) {
   );
 }
 
-function PredictedScore({ teamA, teamB, scoreA, scoreB, colorA, colorB }) {
-  const winnerTeam = scoreA > scoreB ? teamA : scoreB > scoreA ? teamB : teamA;
+function PredictedScore({ teamA, teamB, scoreA, scoreB, winner, colorA, colorB }) {
+  const winnerTeam = winner === 'A' ? teamA : teamB;
   const margin = Math.abs(scoreA - scoreB);
   return (
     <div className="bg-slate-700/50 rounded-2xl p-6 text-center mb-6">
@@ -528,6 +528,7 @@ export default function PredictPage() {
             teamB={teamBInfo}
             scoreA={result.predictedA}
             scoreB={result.predictedB}
+            winner={result.winner}
             colorA={colorA}
             colorB={colorB}
           />

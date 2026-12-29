@@ -88,21 +88,23 @@ export function predict({ teamA, teamB, homeTeam, weights }) {
 
   // Score prediction using a simple linear blending model.
   // League avg OFF_RATING ≈ 115 in 2025-26; each team's predicted output
-  // rises above/below that based on their own offense and opponent's defense.
+  // rises above/below that based on their own offense and opponent's defense
+  // (a higher DEF_RATING means more points allowed).
   const LEAGUE_AVG = 115;
   const scaleA = LEAGUE_AVG
     + (teamA.OFF_RATING - LEAGUE_AVG) * 0.4
-    - (teamB.DEF_RATING - LEAGUE_AVG) * 0.3;
+    + (teamB.DEF_RATING - LEAGUE_AVG) * 0.3;
   const scaleB = LEAGUE_AVG
     + (teamB.OFF_RATING - LEAGUE_AVG) * 0.4
-    - (teamA.DEF_RATING - LEAGUE_AVG) * 0.3;
+    + (teamA.DEF_RATING - LEAGUE_AVG) * 0.3;
 
-  const homeScoreBonus = homeTeam === 'A' ? 1.5 : homeTeam === 'B' ? -1.5 : 0;
-  const predA = Math.round(scaleA + homeScoreBonus);
-  const predB = Math.round(scaleB - homeScoreBonus);
+  // Ratings set the combined score; the spread sets the margin, so the
+  // predicted score always agrees with the win probability.
+  const total = scaleA + scaleB;
+  const predA = Math.round((total + spread) / 2);
+  const predB = Math.round((total - spread) / 2);
 
-  // Resolve predicted winner: use spread when scores tie
-  const winner = predA !== predB ? (predA > predB ? 'A' : 'B') : (spread >= 0 ? 'A' : 'B');
+  const winner = spread >= 0 ? 'A' : 'B';
 
   return {
     spread,

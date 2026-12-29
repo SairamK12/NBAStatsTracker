@@ -138,7 +138,7 @@ export default function TeamsPage() {
       <p className="hi-search-kicker">{CURRENT_SEASON} Season · Standings</p>
       <h1 className="hi-search-title">NBA <em>Teams.</em></h1>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 48, marginTop: 8 }}>
+      <div className="teams-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 48, marginTop: 8 }}>
         {(['East', 'West']).map(conf => (
           <div key={conf}>
             {/* Conference header */}
