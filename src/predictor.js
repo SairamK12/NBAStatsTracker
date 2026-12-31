@@ -69,7 +69,7 @@ export function predict({ teamA, teamB, home, model, sliders = DEFAULT_WEIGHTS,
 }
 
 // Team with home court hosts games 1, 2, 5 and 7.
-const HOSTS = [true, true, false, false, true, false, true];
+export const HOSTS = [true, true, false, false, true, false, true];
 
 /** Best-of-7. `args.home` is the side with home court ('neutral' = no home games). */
 export function predictSeries(args) {

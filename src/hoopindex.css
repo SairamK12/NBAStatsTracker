@@ -1136,6 +1136,35 @@
 .hi-tip { padding: 8px 12px; border-radius: 8px; background: #2a2e37; color: var(--hi-ink-700); font-size: 13px; }
 .hi-tip b { display: block; color: var(--hi-ink-900); }
 
+.hi-po-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 18px; }
+.hi-po-champ { display: flex; align-items: center; gap: 18px; padding: 18px 20px; border: 1px solid var(--hi-accent); border-radius: var(--hi-radius); background: var(--hi-panel); }
+.hi-po-champ :is(small, b, span) { display: block; }
+.hi-po-champ :is(small, span) { font-size: 14px; color: var(--hi-ink-500); }
+.hi-po-champ b { font: 800 32px/1.1 var(--font-display); color: var(--hi-ink-900); }
+.hi-po section .hi-section-title { margin-top: 28px; }
+.hi-po-rounds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.hi-po-rounds > div { display: flex; flex-direction: column; justify-content: space-around; gap: 10px; }
+.hi-po-rounds h4 { margin-bottom: auto; font-size: 13px; font-weight: 600; color: var(--hi-ink-500); }
+.hi-po-rounds > div::after { content: ""; margin-top: auto; }
+.hi-po-series { padding: 8px 12px; border-radius: 12px; background: var(--hi-panel); border: 1px solid var(--hi-line); font-size: 14px; color: var(--hi-ink-700); }
+.hi-po-series p { display: flex; align-items: center; gap: 8px; min-height: 34px; }
+.hi-po-series em { width: 16px; font-style: normal; font-size: 13px; color: var(--hi-ink-500); text-align: center; }
+.hi-po-series p span { margin-left: auto; font-size: 13px; color: var(--hi-ink-500); }
+.hi-po-series strong { min-width: 26px; text-align: right; font-variant-numeric: tabular-nums; }
+.hi-po-series p.tbd b { font-weight: 400; color: var(--hi-ink-500); }
+.hi-po-series p.won :is(b, strong) { color: var(--hi-ink-900); font-weight: 700; }
+.hi-po-series p.lost :is(b, strong) { color: var(--hi-ink-500); font-weight: 400; }
+.hi-po-series p.lost img { opacity: 0.5; }
+.hi-po-series small { font-size: 12px; color: var(--hi-ink-500); }
+.hi-po-series small.upset { color: #fbbf24; font-weight: 600; }
+.hi-po-series summary { padding: 6px 0; font-size: 13px; font-weight: 600; cursor: pointer; }
+.hi-po-series li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; padding: 3px 0; font-size: 12px; color: var(--hi-ink-500); font-variant-numeric: tabular-nums; }
+.hi-po-finals .hi-po-series { max-width: 380px; border-color: var(--hi-ink-400); }
+
+@media (max-width: 900px) {
+  .hi-po-rounds { grid-template-columns: 1fr; }
+  .hi-po-rounds > div { justify-content: flex-start; }
+}
 @media (max-width: 760px) {
   .hi-cand { grid-template-columns: 22px 44px minmax(0, 1fr) auto; gap: 10px 12px; }
   .hi-cand .hi-face { width: 44px !important; height: 44px !important; }

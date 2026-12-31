@@ -128,6 +128,36 @@ const games = async (page, check, fits) => {
   await fits('games');
 };
 
+const playoffs = async (page, check, fits) => {
+  const name = page.viewportSize().width < 600 ? 'phone' : 'desktop';
+  await page.goto(`${BASE}/#/predict?tab=games`);
+  const sim = page.locator('.hi-po');
+  await sim.waitFor();
+  check('15 series and 6 play-in games', await sim.locator('.hi-po-series').count() === 21);
+  await sim.getByRole('button', { name: /Play one round: Play-In/ }).click();
+  check('play-in played first', await sim.locator('.hi-po-series.played').count() === 6);
+  check('first round is set', await sim.locator('.hi-po-rounds > div:nth-child(2) .tbd').count() === 0);
+  await sim.getByRole('button', { name: /Play one round: First Round/ }).click();
+  check('first round played next', await sim.locator('.hi-po-series.played').count() === 14);
+  await sim.getByRole('button', { name: 'Finish the playoffs' }).click();
+  check('everything played', await sim.locator('.hi-po-series.played').count() === 21);
+  const champ = await sim.locator('.hi-po-champ b').textContent();
+  check(`champion matches the Finals winner (${champ})`,
+    await sim.locator('.hi-po-finals .won b').getAttribute('title') === champ);
+  await sim.locator('.hi-po-finals summary').click();
+  const games = await sim.locator('.hi-po-finals li').count();
+  check('Finals box lists 4 to 7 games', games >= 4 && games <= 7);
+  await fits('playoffs');
+  await sim.screenshot({ path: `screenshots/predict-playoffs-${name}.png` });
+  await sim.getByRole('button', { name: 'Simulate again' }).click();
+  check('runs again', await sim.locator('.hi-po-champ').count() === 1);
+  await sim.getByRole('button', { name: 'Start over' }).click();
+  check('starts over', await sim.locator('.hi-po-series.played').count() === 0);
+  await page.waitForSelector('.hi-title-odds tbody tr');
+  await page.getByRole('button', { name: 'Show all 30 teams' }).click();
+  check('title odds still cover all 30 teams', await page.locator('.hi-title-odds tbody tr').count() === 30);
+};
+
 const failure = async (page, check) => {
   await page.route('**/api/predict/**', r => r.fulfill({ status: 502, json: { error: 'Test outage.' } }));
   await page.goto(`${BASE}/#/predict`);
@@ -143,6 +173,7 @@ const phone = { width: 390, height: 844 };
 await Promise.all([
   scenario('awards', wide, awards), scenario('awards-phone', phone, awards),
   scenario('games', wide, games), scenario('games-phone', phone, games),
+  scenario('playoffs', wide, playoffs), scenario('playoffs-phone', phone, playoffs),
   scenario('outage', wide, failure),
 ]);
 await browser.close();

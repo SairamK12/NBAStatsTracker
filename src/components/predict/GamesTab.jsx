@@ -5,6 +5,7 @@ import { listedOut, predict } from '../../predictor';
 import { percent } from '../../awardOdds';
 import { matchColors, logoUrl } from '../../teams';
 import MatchupDetail from './MatchupDetail';
+import PlayoffSim from './PlayoffSim';
 import TitleOdds from './TitleOdds';
 import { LoadState } from './shared';
 
@@ -56,7 +57,7 @@ export default function GamesTab() {
     () => Object.fromEntries((games.data?.teams || []).map(t => [t.abbr, t])), [games.data]);
 
   if (!games.data) return <LoadState {...games} what="games" />;
-  const { teams, upcoming, model, ready } = games.data;
+  const { teams, upcoming, model, ready, season } = games.data;
   if (!ready) {
     return <p className="hi-no-results">Game predictions open once every team has played 10 games.</p>;
   }
@@ -76,6 +77,13 @@ export default function GamesTab() {
 
   return (
     <>
+      <nav className="hi-pills" aria-label="On this page">
+        {[['playoffs', 'Playoff simulator'], ['title-odds', 'Title odds'], ['matchup', 'Any matchup']].map(([id, text]) => (
+          <button key={id} onClick={() => document.getElementById(id).scrollIntoView({ behavior: 'smooth' })}>
+            {text}
+          </button>
+        ))}
+      </nav>
       <h2 className="hi-section-title">Upcoming games</h2>
       {days.length === 0 && <p className="hi-lede">No regular-season games are coming up. Try a custom matchup below.</p>}
       {days.map(d => (
@@ -90,7 +98,7 @@ export default function GamesTab() {
         </div>
       ))}
 
-      <div ref={detail} className="hi-anchor">
+      <div ref={detail} id="matchup" className="hi-anchor">
         <h2 className="hi-section-title">Any matchup</h2>
         <div className="hi-matchup-pick">
           <TeamSelect label="First team" value={match.a} exclude={match.b} teams={teams}
@@ -107,7 +115,10 @@ export default function GamesTab() {
           : <p className="hi-lede">Choose two teams, or tap a game above.</p>}
       </div>
 
-      <h2 className="hi-section-title">Title odds</h2>
+      <h2 id="playoffs" className="hi-section-title hi-anchor">Playoff simulator</h2>
+      <PlayoffSim teams={teams} model={model} season={season} />
+
+      <h2 id="title-odds" className="hi-section-title hi-anchor">Title odds</h2>
       <TitleOdds />
       <p className="hi-fineprint">
         Tested on {t.games.toLocaleString()} games from {t.seasons} past NBA seasons, the model picked the
