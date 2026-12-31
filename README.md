@@ -13,7 +13,8 @@ Explore the current NBA season: look up players and teams, check the standings a
 - **Bracket:** Follow every playoff series from the first round to the champion. Until the new playoffs start, it shows last season's.
 - **Stats leaders:** See the top 10 in points, rebounds, assists, steals, blocks, and 3-pointers.
 - **Favorites:** Star players to save them in your browser.
-- **Game predictor:** Pick two teams and adjust how much each factor counts.
+- **Award odds:** See who's favored for MVP, Defensive Player, Rookie, Sixth Man, Most Improved, Coach of the Year and Finals MVP, plus an unofficial Offensive Player award. Adjust what matters, look back at every past winner, and save your own ballot in your browser.
+- **Game predictor:** Get win chances for upcoming games, or compare any two teams in a single game or best-of-7. Sit players out to see the effect, and check every team's title odds.
 
 ## Run it locally
 
@@ -55,7 +56,20 @@ npx vercel deploy --prod
 - **The data feed is unofficial.** ESPN doesn't document these feeds, so they could change without notice.
 - **Search covers current rosters only.** Retired players and free agents don't appear.
 - **Some stats aren't available from ESPN.** Player pages don't show career highs, All-Star selections, championships, or shooting by zone.
+- **Award odds are estimates.** The models learned from NBA.com game logs and past winners. They can't see storylines or how voters feel, and Offensive Player of the Year is a HoopIndex formula, not an NBA award.
 - **The season updates itself.** The app switches to the new season each October.
+
+## Update the prediction models
+
+Run this once a season, after the awards and Finals are over. It downloads NBA history to your computer (NBA.com blocks most cloud hosts), retrains the models, and rewrites `backend/data/`:
+
+```sh
+python -m pip install -r scripts/requirements.txt
+python scripts/fetch_history.py
+python scripts/train_models.py
+```
+
+Before you retrain, add that season's NBA Cup finalists to `CUP_FINALISTS` in `scripts/train_models.py`.
 
 ## Tech
 
@@ -71,8 +85,13 @@ npx vercel deploy --prod
 | --- | --- |
 | `src/components/` | Pages and interface components |
 | `src/api.js` | Requests from the frontend to the backend |
-| `src/predictor.js` | Game prediction formula and factor weights |
+| `src/predictor.js` | Game and series prediction maths |
+| `src/awardOdds.js` | Turns candidate scores and sliders into award odds |
 | `backend/server.py` | API routes, ESPN requests, and caching |
+| `backend/predictions.py` | Live award odds, upcoming games, and title odds |
+| `backend/award_model.py` | Award features shared by the live site and training |
+| `backend/data/` | Trained models and past award winners |
+| `scripts/` | Downloads NBA history and trains the models |
 | `api/index.py` | Runs the backend on Vercel |
 | `vercel.json` | Vercel build and routing settings |
 

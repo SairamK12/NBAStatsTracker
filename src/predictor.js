@@ -1,133 +1,108 @@
 /**
- * NBA game outcome predictor.
+ * Game predictor maths.
  *
- * Model: logistic regression over 5 computed features.
- * Calibration: FiveThirtyEight-style — each point of predicted spread
- * corresponds to ~3.5% swing in win probability (k ≈ 0.16).
- *
- * Home advantage: historically worth 3.2 pts in the NBA.
- * Net rating: best single-season predictor of team quality.
- * Recent form (L10): captures hot/cold streaks not reflected in season totals.
+ * The weights arrive with /api/predict/games. They were fitted on past NBA
+ * seasons by scripts/train_models.py: expected margin = sum(weight * difference),
+ * and the spread of real results around that margin gives the win chance.
  */
-
-const HOME_PTS   = 3.2;   // home court advantage in points
-const K          = 0.16;  // logistic calibration constant
-
-function sigmoid(x) {
-  return 1 / (1 + Math.exp(-x));
-}
 
 export const WEIGHT_META = [
-  {
-    key: 'netRating',
-    label: 'Net Rating',
-    desc: 'Season-long points per 100 possessions advantage',
-    default: 1.0,
-  },
-  {
-    key: 'recentForm',
-    label: 'Recent Form (L10)',
-    desc: 'Win % over the last 10 games',
-    default: 1.0,
-  },
-  {
-    key: 'homeAdvantage',
-    label: 'Home Court',
-    desc: 'Historical ~3.2 pt home team boost',
-    default: 1.0,
-  },
-  {
-    key: 'offense',
-    label: 'Offensive Rating',
-    desc: 'Points scored per 100 possessions',
-    default: 1.0,
-  },
-  {
-    key: 'defense',
-    label: 'Defensive Rating',
-    desc: 'Points allowed per 100 possessions',
-    default: 1.0,
-  },
+  { key: 'offense',  label: 'Offense',        desc: 'Points scored per 100 possessions' },
+  { key: 'defense',  label: 'Defense',        desc: 'Points allowed per 100 possessions' },
+  { key: 'form',     label: 'Recent form',    desc: 'Last 10 games compared with the full season' },
+  { key: 'home',     label: 'Home court',     desc: 'The usual boost from playing at home' },
+  { key: 'rest',     label: 'Rest',           desc: 'Playing on back-to-back days' },
+  { key: 'injuries', label: 'Missing players', desc: 'What a team loses without the players who are out' },
 ];
 
-export const DEFAULT_WEIGHTS = Object.fromEntries(
-  WEIGHT_META.map((m) => [m.key, m.default])
-);
+export const DEFAULT_WEIGHTS = Object.fromEntries(WEIGHT_META.map(m => [m.key, 1]));
+
+function erf(x) {
+  const t = 1 / (1 + 0.3275911 * Math.abs(x));
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t
+    + 0.254829592) * t * Math.exp(-x * x);
+  return x >= 0 ? y : -y;
+}
+const normalCdf = x => 0.5 * (1 + erf(x / Math.SQRT2));
+
+/** Total impact of the players in `outIds` who play for `team`. */
+export function missingValue(team, outIds) {
+  return team.players.reduce((sum, p) => sum + (outIds.has(p.id) ? p.value : 0), 0);
+}
+
+export const listedOut = team => team.players.filter(p => p.out).map(p => p.id);
 
 /**
- * @param {object} teamA - { NET_RATING, OFF_RATING, DEF_RATING, PACE, W_PCT, recentWinPct }
- * @param {object} teamB - same shape
- * @param {'A'|'B'|'neutral'} homeTeam
- * @param {object} weights - same shape as DEFAULT_WEIGHTS
- * @returns {{ spread, winProbA, winProbB, predictedA, predictedB, features }}
+ * Predict one game from team A's side.
+ * @param {'A'|'B'|'neutral'} home
  */
-export function predict({ teamA, teamB, homeTeam, weights }) {
-  const features = {
-    netRating: (teamA.NET_RATING - teamB.NET_RATING)
-      * 0.5           // 10 pt net-rtg diff ≈ 5 pt spread historically
-      * weights.netRating,
-
-    recentForm: (teamA.recentWinPct - teamB.recentWinPct)
-      * 14            // 100% vs 0% recent form ≈ 14 pt swing
-      * weights.recentForm,
-
-    homeAdvantage: (homeTeam === 'A' ? HOME_PTS : homeTeam === 'B' ? -HOME_PTS : 0)
-      * weights.homeAdvantage,
-
-    offense: (teamA.OFF_RATING - teamB.OFF_RATING)
-      * 0.18          // relative offensive edge
-      * weights.offense,
-
-    defense: (teamB.DEF_RATING - teamA.DEF_RATING)
-      * 0.18          // positive when A has better defense (B's def rating is higher)
-      * weights.defense,
+export function predict({ teamA, teamB, home, model, sliders = DEFAULT_WEIGHTS,
+  outIds = new Set(), tiredA = false, tiredB = false }) {
+  const w = model.weights;
+  const raw = {
+    offense:  teamA.off - teamB.off,
+    defense:  teamB.def - teamA.def,
+    form:     teamA.form - teamB.form,
+    home:     home === 'A' ? 1 : home === 'B' ? -1 : 0,
+    rest:     Number(tiredB) - Number(tiredA),
+    injuries: missingValue(teamB, outIds) - missingValue(teamA, outIds),
   };
-
+  const features = Object.fromEntries(
+    Object.keys(raw).map(k => [k, raw[k] * w[k] * sliders[k]]));
   const spread = Object.values(features).reduce((a, b) => a + b, 0);
-  const winProbA = sigmoid(K * spread);
+  const winProbA = normalCdf(spread / model.sd);
 
-  // Score prediction using a simple linear blending model.
-  // League avg OFF_RATING ≈ 115 in 2025-26; each team's predicted output
-  // rises above/below that based on their own offense and opponent's defense
-  // (a higher DEF_RATING means more points allowed).
-  const LEAGUE_AVG = 115;
-  const scaleA = LEAGUE_AVG
-    + (teamA.OFF_RATING - LEAGUE_AVG) * 0.4
-    + (teamB.DEF_RATING - LEAGUE_AVG) * 0.3;
-  const scaleB = LEAGUE_AVG
-    + (teamB.OFF_RATING - LEAGUE_AVG) * 0.4
-    + (teamA.DEF_RATING - LEAGUE_AVG) * 0.3;
+  const pace = (teamA.pace + teamB.pace) / 2;
+  const base = ((teamA.off + teamB.off + teamA.def + teamB.def) / 2 / 100) * pace;
+  const total = model.total[0] * base + model.total[1];
 
-  // Ratings set the combined score; the spread sets the margin, so the
-  // predicted score always agrees with the win probability.
-  const total = scaleA + scaleB;
-  const predA = Math.round((total + spread) / 2);
-  const predB = Math.round((total - spread) / 2);
-
-  const winner = spread >= 0 ? 'A' : 'B';
-
+  // Round one score from the other so the favourite is never shown losing or tied.
+  const margin = Math.max(1, Math.round(Math.abs(spread)));
+  const loser = Math.round((total - margin) / 2);
+  const aWins = spread >= 0;
   return {
-    spread,
-    winProbA,
-    winProbB: 1 - winProbA,
-    predictedA: predA,
-    predictedB: predB,
-    winner,
-    features,
+    spread, winProbA, winProbB: 1 - winProbA, features,
+    winner: aWins ? 'A' : 'B', margin,
+    predictedA: aWins ? loser + margin : loser,
+    predictedB: aWins ? loser : loser + margin,
   };
 }
 
-/**
- * Given all teams data and a field name, return a function that normalises
- * any value to 0–100 for the radar chart.
- */
-export function makeNormaliser(allTeams, field, higherIsBetter = true) {
-  const vals = allTeams.map((t) => Number(t[field])).filter(isFinite);
+// Team with home court hosts games 1, 2, 5 and 7.
+const HOSTS = [true, true, false, false, true, false, true];
+
+/** Best-of-7. `args.home` is the side with home court ('neutral' = no home games). */
+export function predictSeries(args) {
+  const chance = home => predict({ ...args, home, tiredA: false, tiredB: false }).winProbA;
+  const other = { A: 'B', B: 'A', neutral: 'neutral' }[args.home];
+  const p = HOSTS.map(own => chance(own ? args.home : other));
+
+  let states = { '0-0': 1 };
+  const lengths = [4, 5, 6, 7].map(games => ({ games, A: 0, B: 0 }));
+  p.forEach((pA, i) => {
+    const next = {};
+    for (const [key, prob] of Object.entries(states)) {
+      const [a, b] = key.split('-').map(Number);
+      for (const [na, nb, q] of [[a + 1, b, pA], [a, b + 1, 1 - pA]]) {
+        if (na === 4) lengths[i - 3].A += prob * q;
+        else if (nb === 4) lengths[i - 3].B += prob * q;
+        else next[`${na}-${nb}`] = (next[`${na}-${nb}`] || 0) + prob * q;
+      }
+    }
+    states = next;
+  });
+  const winProbA = lengths.reduce((s, l) => s + l.A, 0);
+  return { winProbA, winProbB: 1 - winProbA, lengths };
+}
+
+/** A function that maps a team stat to 0-100 across the league, for the radar chart. */
+export function makeNormaliser(allTeams, get, higherIsBetter = true) {
+  const vals = allTeams.map(get).filter(Number.isFinite);
   const min = Math.min(...vals);
   const max = Math.max(...vals);
   if (max === min) return () => 50;
-  return (val) => {
-    const pct = ((Number(val) - min) / (max - min)) * 100;
-    return higherIsBetter ? pct : 100 - pct;
+  return team => {
+    const pct = ((get(team) - min) / (max - min)) * 100;
+    return Math.round(higherIsBetter ? pct : 100 - pct);
   };
 }

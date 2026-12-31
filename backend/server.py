@@ -9,6 +9,7 @@ Port: 5062
 """
 
 import re
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -16,6 +17,10 @@ from datetime import datetime, timedelta, timezone
 import requests as req
 from flask import Flask, jsonify, request
 from flask_cors import CORS
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+import predictions
 
 SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 STANDINGS = "https://site.api.espn.com/apis/v2/sports/basketball/nba/standings"
@@ -76,8 +81,14 @@ def reply(data, ttl):
     return resp
 
 
+# Reuse connections, and quietly retry when ESPN drops one.
+_http = req.Session()
+_http.mount("https://", HTTPAdapter(
+    pool_maxsize=20, max_retries=Retry(total=2, connect=2, read=1, backoff_factor=0.3)))
+
+
 def fetch(url, **params):
-    resp = req.get(url, params=params, timeout=12)
+    resp = _http.get(url, params=params, timeout=(4, 10))
     if resp.status_code == 404:
         raise NotFound("Not found")
     resp.raise_for_status()
@@ -150,6 +161,9 @@ def load_roster(team_id):
                 "nickname":     team.get("name", ""),
                 "full_name":    team.get("displayName", ""),
             },
+            "coach": next(
+                (f"{c.get('firstName', '')} {c.get('lastName', '')}".strip()
+                 for c in data.get("coach") or []), None),
             "players": [
                 {
                     "id":       int(a["id"]),
@@ -739,6 +753,11 @@ def get_team_stats(team_id):
             })
         return sorted(players, key=lambda p: p["PTS"] or 0, reverse=True)
     return reply(cached(f"teamstats:{team_id}", 1800, build), 1800)
+
+
+# ── Predictions ───────────────────────────────────────────────────────────────
+
+predictions.register(app, sys.modules[__name__])
 
 
 # ── Health check ──────────────────────────────────────────────────────────────

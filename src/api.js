@@ -183,28 +183,20 @@ export async function getPlayoffBracket() {
   return get('/playoffs/bracket');
 }
 
-// ── League team stats (for prediction page) ──────────────────────────────────
+// ── Predictions ───────────────────────────────────────────────────────────────
 
-export async function getTeamStats() {
-  const teams = await loadAllTeams();
-  return teams.map(t => {
-    const [l10W, l10L] = (t.l10 || '').split('-').map(Number);
-    const l10Games = l10W + l10L;
-    const ppg    = t.ppg     || 112;
-    const oppPpg = t.opp_ppg || 112;
+const _once = {};
 
-    return {
-      TEAM_ABBREVIATION: t.abbreviation,
-      TEAM_NAME:         `${t.city} ${t.name}`,
-      W: t.wins, L: t.losses,
-      W_PCT:       t.win_pct,
-      PTS:         ppg,
-      OPP_PTS:     oppPpg,
-      OFF_RATING:  parseFloat((ppg    + 2).toFixed(1)),
-      DEF_RATING:  parseFloat((oppPpg + 2).toFixed(1)),
-      NET_RATING:  parseFloat((ppg - oppPpg).toFixed(1)),
-      PACE:        98.5,
-      recentWinPct: l10Games > 0 ? parseFloat((l10W / l10Games).toFixed(3)) : t.win_pct,
-    };
+/** Fetch once per visit; a failed request can be retried. */
+function once(path) {
+  _once[path] ??= get(path).catch(err => {
+    delete _once[path];
+    throw err;
   });
+  return _once[path];
 }
+
+export const getAwardOdds     = () => once('/predict/awards');
+export const getAwardHistory  = () => once('/predict/awards/history');
+export const getGamePredictor = () => once('/predict/games');
+export const getTitleOdds     = () => once('/predict/title');

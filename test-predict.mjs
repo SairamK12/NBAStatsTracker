@@ -1,84 +1,150 @@
+// Browser checks for the Predict page. Needs the backend and `npm run dev`.
+// Usage: node test-predict.mjs [base url]
 import { chromium } from 'playwright';
+import { mkdirSync } from 'node:fs';
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const browser = await chromium.launch({ headless: true });
-const page = await browser.newPage();
-await page.setViewportSize({ width: 1280, height: 900 });
+const BASE = process.argv[2] || 'http://localhost:5173';
+mkdirSync('screenshots', { recursive: true });
+const browser = await chromium.launch();
+const failures = [];
 
-const errors = [];
-page.on('pageerror', e => errors.push(e.message.slice(0, 150)));
+async function scenario(name, viewport, run) {
+  const context = await browser.newContext({ viewport, reducedMotion: 'reduce' });
+  const page = await context.newPage();
+  page.setDefaultTimeout(40000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
+  const check = (label, ok) => {
+    console.log(`${ok ? 'ok  ' : 'FAIL'} [${name}] ${label}`);
+    if (!ok) failures.push(`${name}: ${label}`);
+  };
+  const fits = async label => check(`${label}: no sideways scroll`, await page.evaluate(
+    () => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  try {
+    await run(page, check, fits);
+  } catch (e) {
+    check(e.message.split('\n')[0], false);
+    await page.screenshot({ path: `screenshots/predict-${name}-failed.png` });
+  }
+  check(`no console errors ${errors.slice(0, 2).join(' | ').slice(0, 300)}`, errors.length === 0);
+  await context.close();
+}
 
-await page.goto('http://localhost:5174/#/predict');
-await page.waitForFunction(
-  () => Array.from(document.querySelectorAll('button')).some(b => b.textContent.includes('Predict Outcome')),
-  { timeout: 20000 }
-);
-await sleep(300);
+const odds = page => page.locator('.hi-cand').evaluateAll(rows => rows.map(r =>
+  `${r.querySelector('.hi-cand-main p :is(a,b)').textContent} ${r.querySelector('strong').textContent}`));
 
-// Select teams
-const selects = await page.$$('select');
-await selects[0].selectOption({ label: 'Oklahoma City Thunder' });
-await sleep(100);
-await selects[1].selectOption({ label: 'Cleveland Cavaliers' });
-await sleep(200);
+const awards = async (page, check, fits) => {
+  const name = page.viewportSize().width < 600 ? 'phone' : 'desktop';
+  await page.goto(`${BASE}/#/predict`);
+  await page.waitForSelector('.hi-award-card');
+  check('eight awards', await page.locator('.hi-award-card').count() === 8);
+  await fits('awards');
+  await page.screenshot({ path: `screenshots/predict-awards-${name}.png`, fullPage: true });
 
-// ── Click the button like a real user (no scroll tricks) ──────────────────
-await page.click('button:has-text("Predict Outcome")');
-await sleep(1000); // wait for smooth scroll + render
+  const cardPicks = page.locator('.hi-award-card');
+  for (let i = 0; i < 8; i++) await cardPicks.nth(i).locator('.hi-btn').first().click();
+  check('all eight can be picked from the main screen',
+    (await page.locator('.hi-ballot').textContent()).includes('8 of 8'));
+  await page.screenshot({ path: `screenshots/predict-picked-${name}.png`, fullPage: true });
+  await page.getByRole('button', { name: 'Clear all' }).click();
 
-// If scroll worked, results should now be in the viewport
-const resultInView = await page.evaluate(() => {
-  const el = Array.from(document.querySelectorAll('span'))
-    .find(s => s.textContent.trim() === 'Prediction Results');
-  if (!el) return false;
-  const rect = el.getBoundingClientRect();
-  return rect.top >= 0 && rect.bottom <= window.innerHeight + 200;
-});
-console.log('Results scrolled into view:', resultInView);
-await page.screenshot({ path: 'screenshots/fix-01-after-click-scroll.png' });
-console.log('✓ Click + auto-scroll');
+  await page.locator('.hi-award-card .hi-link').first().click();
+  for (const label of ['Most Valuable Player', 'Defensive Player', 'Offensive Player', 'Rookie',
+    'Sixth Man', 'Most Improved', 'Coach', 'Finals MVP']) {
+    await page.locator('.hi-pills button', { hasText: label }).click();
+    await page.waitForFunction(l => document.querySelector('.hi-section-title').textContent.includes(l), label);
+    check(`${label}: ten candidates`, await page.locator('.hi-cand').count() === 10);
+    if (label !== 'Offensive Player') await page.waitForSelector('.hi-history tbody tr');
+  }
 
-// ── Adjust a slider — results should update not disappear ─────────────────
-const winProbBefore = await page.evaluate(() => {
-  const spans = Array.from(document.querySelectorAll('span, div'));
-  const el = spans.find(s => /\d+% chance/.test(s.textContent));
-  return el?.textContent?.trim() ?? null;
-});
+  await page.locator('.hi-pills button', { hasText: 'Most Valuable' }).click();
+  await page.waitForSelector('.hi-history tbody tr');
+  await fits('award detail');
+  await page.screenshot({ path: `screenshots/predict-mvp-${name}.png`, fullPage: true });
 
-const sliders = await page.$$('input[type="range"]');
-// Crank Recent Form to max (2.0)
-await page.evaluate(el => {
-  el.value = '2.0';
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-}, sliders[1]);
-await sleep(400);
+  const before = await odds(page);
+  await page.locator('.hi-adjust summary').click();
+  await page.locator('.hi-slider', { hasText: 'Team wins' }).locator('input').fill('0');
+  check('slider changes the odds', (await odds(page)).join() !== before.join());
+  await page.getByRole('button', { name: 'Reset' }).click();
+  check('reset restores the odds', (await odds(page)).join() === before.join());
 
-const winProbAfter = await page.evaluate(() => {
-  const spans = Array.from(document.querySelectorAll('span, div'));
-  const el = spans.find(s => /\d+% chance/.test(s.textContent));
-  return el?.textContent?.trim() ?? null;
-});
+  await page.locator('.hi-cand .hi-btn').nth(1).click();
+  const mine = await page.locator('.hi-cand.picked .hi-cand-main p :is(a,b)').textContent();
+  await page.reload();
+  await page.waitForSelector('.hi-cand.picked');
+  check('pick survives a reload',
+    await page.locator('.hi-cand.picked .hi-cand-main p :is(a,b)').textContent() === mine);
 
-const resultsStillVisible = await page.evaluate(() =>
-  document.body.innerText.includes('WIN PROBABILITY')
-);
-console.log('Win prob before slider:', winProbBefore);
-console.log('Win prob after slider:', winProbAfter);
-console.log('Results still visible after slider:', resultsStillVisible);
+  await page.locator('.hi-pick-search input').fill('curry');
+  await page.locator('.hi-pick-search li button', { hasText: 'Stephen Curry' }).click();
+  await page.getByRole('button', { name: '← All awards' }).click();
+  check('searched pick replaces the first one on the ballot',
+    (await page.locator('.hi-ballot').textContent()).includes('Stephen Curry')
+    && (await page.locator('.hi-ballot').textContent()).includes('1 of 8'));
+  check('searched pick also shows on its card', await page.locator('.hi-award-card li.picked').count() === 1);
+  await page.getByRole('button', { name: 'Clear all' }).click();
+  check('ballot clears', (await page.locator('.hi-ballot').textContent()).includes('0 of 8'));
+};
 
-await page.screenshot({ path: 'screenshots/fix-02-slider-live-update.png' });
-console.log('✓ Slider live update');
+const games = async (page, check, fits) => {
+  const name = page.viewportSize().width < 600 ? 'phone' : 'desktop';
+  await page.goto(`${BASE}/#/predict?tab=games`);
+  await page.waitForSelector('.hi-title-odds tbody tr');
+  check('title odds listed', await page.locator('.hi-title-odds tbody tr').count() === 10);
+  if (await page.locator('.hi-game').count()) {
+    const card = await page.locator('.hi-game').first().locator('strong').allTextContents();
+    await page.locator('.hi-game').first().click();
+    await page.waitForSelector('.hi-winbar');
+    check('game card and detail agree',
+      (await page.locator('.hi-winbar strong').allTextContents()).join() === card.join());
+  } else console.log('--   no upcoming games to open');
 
-// ── Switch home court — results should update ─────────────────────────────
-await page.click('button:has-text("Cleveland Cavaliers")');
-await sleep(400);
-const probAfterHome = await page.evaluate(() => {
-  const el = Array.from(document.querySelectorAll('div')).find(d => /\d+%/.test(d.textContent) && d.textContent.length < 15);
-  return el?.textContent?.trim() ?? null;
-});
-console.log('Win prob after switching home to CLE:', probAfterHome);
-await page.screenshot({ path: 'screenshots/fix-03-home-toggle.png' });
-console.log('✓ Home court toggle updates live');
+  const [a, b] = [page.locator('.hi-field select').nth(0), page.locator('.hi-field select').nth(1)];
+  await a.selectOption('');
+  await b.selectOption('BOS');
+  await a.selectOption('OKC');
+  const chance = () => page.locator('.hi-winbar strong').first().textContent().then(t => parseInt(t.replace(/\D/g, ''), 10));
+  const single = await chance();
+  check('result shows without a button', single > 0);
+  await page.getByRole('button', { name: 'BOS', exact: true }).click();
+  check('home court matters', await chance() < single);
+  await page.getByRole('button', { name: 'OKC', exact: true }).click();
 
-console.log('JS errors:', errors.length ? errors.join('; ') : 'none');
+  if (!await page.locator('.hi-squads').isVisible()) await page.locator('.hi-adjust summary').first().click();
+  await page.locator('.hi-squads > div').first().locator('input:checked').first().click();
+  check('sitting a player lowers the chance', await chance() < single);
+  await page.getByRole('button', { name: 'Back to the injury report' }).click();
+  check('injury report restores it', await chance() === single);
+  await page.screenshot({ path: `screenshots/predict-game-${name}.png`, fullPage: true });
+
+  await page.getByRole('button', { name: 'Best of 7' }).click();
+  check('series lengths shown', await page.locator('.hi-series tbody td').count() === 10);
+  await page.getByText('Advanced: change what counts').click();
+  await page.locator('.hi-slider', { hasText: 'Defense' }).locator('input').fill('2');
+  check('advanced slider works', (await page.locator('.hi-slider', { hasText: 'Defense' }).textContent()).includes('200%'));
+  check('both charts drawn', await page.locator('.hi-charts svg.recharts-surface').count() >= 2);
+  await fits('games');
+};
+
+const failure = async (page, check) => {
+  await page.route('**/api/predict/**', r => r.fulfill({ status: 502, json: { error: 'Test outage.' } }));
+  await page.goto(`${BASE}/#/predict`);
+  await page.waitForSelector('[role=alert]');
+  await page.unroute('**/api/predict/**');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.waitForSelector('.hi-award-card');
+  check('recovers after an outage', true);
+};
+
+const wide = { width: 1280, height: 900 };
+const phone = { width: 390, height: 844 };
+await Promise.all([
+  scenario('awards', wide, awards), scenario('awards-phone', phone, awards),
+  scenario('games', wide, games), scenario('games-phone', phone, games),
+  scenario('outage', wide, failure),
+]);
 await browser.close();
+console.log(failures.length ? `\n${failures.length} failed` : '\nAll passed');
+process.exit(failures.length ? 1 : 0);
