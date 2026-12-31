@@ -129,30 +129,53 @@ const games = async (page, check, fits) => {
 };
 
 const playoffs = async (page, check, fits) => {
-  const name = page.viewportSize().width < 600 ? 'phone' : 'desktop';
+  const small = page.viewportSize().width < 600;
+  const name = small ? 'phone' : 'desktop';
   await page.goto(`${BASE}/#/predict?tab=games`);
   const sim = page.locator('.hi-po');
   await sim.waitFor();
-  check('15 series and 6 play-in games', await sim.locator('.hi-po-series').count() === 21);
-  await sim.getByRole('button', { name: /Play one round: Play-In/ }).click();
-  check('play-in played first', await sim.locator('.hi-po-series.played').count() === 6);
-  check('first round is set', await sim.locator('.hi-po-rounds > div:nth-child(2) .tbd').count() === 0);
-  await sim.getByRole('button', { name: /Play one round: First Round/ }).click();
-  check('first round played next', await sim.locator('.hi-po-series.played').count() === 14);
-  await sim.getByRole('button', { name: 'Finish the playoffs' }).click();
-  check('everything played', await sim.locator('.hi-po-series.played').count() === 21);
+  const series = id => sim.locator(`[data-series="${id}"]`);
+  const played = () => sim.locator('.hi-po-series.played').count();
+  const press = text => sim.locator('.hi-po-bar').getByRole('button', { name: text, exact: true }).click();
+  const show = async v => { if (small) await sim.locator('.hi-po-views').getByRole('button', { name: v }).click(); };
+
+  check('separate East and West brackets', await sim.locator('.hi-po-conf.east .hi-po-series').count() === 10
+    && await sim.locator('.hi-po-conf.west .hi-po-series').count() === 10);
+
+  await series('East-r1').getByRole('button', { name: /Sim game/ }).click();
+  await series('East-r1').locator('summary').click();
+  check('sim one game', await series('East-r1').locator('li').count() === 1 && await played() === 0);
+  await series('East-r1').getByRole('button', { name: /Sim series/ }).click();
+  const n = await series('East-r1').locator('li').count();
+  check('sim one series', n >= 4 && n <= 7 && await played() === 1);
+  await show('West');
+  check('West is untouched', await sim.locator('.hi-po-conf.west .played').count() === 0);
+  await page.reload();
+  await sim.waitFor();
+  check('progress survives a reload', await played() === 1);
+
+  await press('Sim round');
+  check('sim round finishes the play-in', await sim.locator('.r0 .played').count() === 6);
+  check('first round is set', await sim.locator('.r1 .tbd').count() === 0);
+  await press('Sim next games');
+  check('sim next games plays one in each open series',
+    await sim.locator('.r1 .hi-po-series:not(.played) li').count() === 7);
+  await fits('mid-playoffs');
+  await sim.screenshot({ path: `screenshots/predict-playoffs-mid-${name}.png` });
+  await press('Sim round');
+  check('sim round finishes the first round', await sim.locator('.r1 .played').count() === 8);
+  await press('Sim playoffs');
+  check('sim playoffs finishes everything', await played() === 21);
   const champ = await sim.locator('.hi-po-champ b').textContent();
   check(`champion matches the Finals winner (${champ})`,
-    await sim.locator('.hi-po-finals .won b').getAttribute('title') === champ);
-  await sim.locator('.hi-po-finals summary').click();
-  const games = await sim.locator('.hi-po-finals li').count();
-  check('Finals box lists 4 to 7 games', games >= 4 && games <= 7);
-  await fits('playoffs');
+    await series('finals').locator('.won b').getAttribute('title') === champ);
+  await series('finals').locator('summary').click();
+  await fits('finished playoffs');
   await sim.screenshot({ path: `screenshots/predict-playoffs-${name}.png` });
-  await sim.getByRole('button', { name: 'Simulate again' }).click();
-  check('runs again', await sim.locator('.hi-po-champ').count() === 1);
-  await sim.getByRole('button', { name: 'Start over' }).click();
-  check('starts over', await sim.locator('.hi-po-series.played').count() === 0);
+  await press('Sim again');
+  check('runs again', await played() === 21);
+  await press('Start over');
+  check('starts over', await played() === 0);
   await page.waitForSelector('.hi-title-odds tbody tr');
   await page.getByRole('button', { name: 'Show all 30 teams' }).click();
   check('title odds still cover all 30 teams', await page.locator('.hi-title-odds tbody tr').count() === 30);

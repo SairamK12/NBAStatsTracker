@@ -15,7 +15,7 @@ Explore the current NBA season: look up players and teams, check the standings a
 - **Favorites:** Star players to save them in your browser.
 - **Award odds:** See who's favored for MVP, Defensive Player, Rookie, Sixth Man, Most Improved, Coach of the Year and Finals MVP, plus an unofficial Offensive Player award. Adjust what matters, look back at every past winner, and save your own ballot in your browser.
 - **Game predictor:** Get win chances for upcoming games, or compare any two teams in a single game or best-of-7. Sit players out to see the effect, and check every team's title odds.
-- **Playoff simulator:** Play out the play-in and every best-of-7 series from today's standings, all at once or a round at a time, to see who wins the Finals.
+- **Playoff simulator:** Play out today's standings in separate East and West brackets, with the play-in included. Sim one game, one series, a round, or the whole playoffs to see who wins the Finals.
 
 ## Run it locally
 

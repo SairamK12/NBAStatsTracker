@@ -1,42 +1,68 @@
-import React, { useMemo, useState } from 'react';
-import { ROUNDS, chanceOfA, newPlayoffs, playAll, playRound, winsOf } from '../../playoffs';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CONFS, ROUNDS, bracketOf, currentRound, nextGame, playAll, playGame, playNight, playRound,
+  playSeries, seriesChance, setUpPlayoffs,
+} from '../../playoffs';
 import { percent } from '../../awardOdds';
 import { logoUrl } from '../../teams';
 
-function Side({ team, wins, won, lost, note }) {
+const SAVE_KEY = 'nba-tracker-playoff-sim';
+
+/** Games played so far, kept in this browser while the seeds stay the same. */
+function useRun(setup) {
+  const [games, setGames] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(SAVE_KEY));
+      return saved?.key === setup.key ? saved.games : {};
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ key: setup.key, games }));
+  }, [setup, games]);
+  return [games, setGames];
+}
+
+function statusOf(s) {
+  const { a, b } = s.wins;
+  if (s.winner) return s.single ? `${s.winner.abbr} win` : `${s.winner.abbr} win ${Math.max(a, b)}-${Math.min(a, b)}`;
+  if (a === b) return `Tied ${a}-${b}`;
+  return `${(a > b ? s.a : s.b).abbr} lead ${Math.max(a, b)}-${Math.min(a, b)}`;
+}
+
+function Side({ s, side, chance }) {
+  const team = s[side];
   if (!team) return <p className="tbd"><em>–</em><b>To be decided</b></p>;
+  const won = s.winner?.abbr === team.abbr;
+  const score = s.single ? s.games[0]?.[side] : s.games.length ? s.wins[side] : '';
   return (
-    <p className={won ? 'won' : lost ? 'lost' : ''}>
+    <p className={won ? 'won' : s.winner ? 'lost' : ''}>
       <em>{team.seed}</em>
       <img src={logoUrl(team.abbr)} alt="" width="24" height="24" />
       <b title={team.name}>{team.abbr}</b>
-      <span>{note}</span>
-      <strong>{wins}</strong>
+      <span>{chance}</span>
+      <strong>{score}</strong>
     </p>
   );
 }
 
-function Series({ s, po }) {
+function Series({ s, setup, onGame, onSeries }) {
   const known = s.a && s.b;
-  const played = Boolean(s.winner);
-  const chance = !known ? null : played ? s.chance : chanceOfA(po, s);
-  const w = winsOf(s);
-  const score = side => (!played ? '' : s.single ? s.games[0][side] : w[side]);
-  const side = (key, p) => (
-    <Side team={s[key]} won={played && s.winner.abbr === s[key].abbr}
-      lost={played && s.winner.abbr !== s[key].abbr}
-      wins={score(key)} note={known ? percent(p) : ''} />
-  );
-  const upset = played && (s.winner.abbr === s.a.abbr ? chance : 1 - chance) < 0.35;
+  // Finished series show the chance they started with; live ones update.
+  const chance = known ? seriesChance(setup, s, s.winner ? undefined : s.wins) : null;
+  const upset = s.winner && (s.winner.abbr === s.a.abbr ? chance : 1 - chance) < 0.35;
+  const next = s.ready ? nextGame(setup, s) : null;
+  const name = known ? `${s.a.abbr} against ${s.b.abbr}` : '';
   return (
-    <div className={`hi-po-series${played ? ' played' : ''}`}>
+    <article className={`hi-po-series${s.winner ? ' played' : ''}${s.ready ? ' live' : ''}`} data-series={s.id}>
       {s.label && <small>{s.label}</small>}
-      {side('a', chance)}
-      {side('b', 1 - chance)}
+      <Side s={s} side="a" chance={known ? percent(chance) : ''} />
+      <Side s={s} side="b" chance={known ? percent(1 - chance) : ''} />
       {upset && <small className="upset">Upset</small>}
-      {played && !s.single && (
+      {s.games.length > 0 && !s.single && (
         <details>
-          <summary>{s.winner.abbr} in {s.games.length}</summary>
+          <summary>{statusOf(s)}</summary>
           <ol>
             {s.games.map((g, i) => (
               <li key={i}>
@@ -47,70 +73,120 @@ function Series({ s, po }) {
           </ol>
         </details>
       )}
-    </div>
+      {next && (
+        <>
+          {!s.single && (
+            <small>
+              Game {next.number} at {next.host.abbr}: {next.chanceA >= 0.5
+                ? `${s.a.abbr} ${percent(next.chanceA)}` : `${s.b.abbr} ${percent(1 - next.chanceA)}`}
+            </small>
+          )}
+          <div className="hi-po-sim">
+            <button onClick={() => onGame(s.id)} aria-label={`Sim game, ${name}`}>Sim game</button>
+            {!s.single && (
+              <button onClick={() => onSeries(s.id)} aria-label={`Sim series, ${name}`}>Sim series</button>
+            )}
+          </div>
+        </>
+      )}
+    </article>
   );
 }
 
 export default function PlayoffSim({ teams, model, season }) {
-  const fresh = useMemo(() => newPlayoffs({ teams, model, season }), [teams, model, season]);
-  const [po, setPo] = useState(fresh);
-  const over = po.done === ROUNDS.length;
-  const { finals } = po;
-  const w = winsOf(finals);
+  const setup = useMemo(() => setUpPlayoffs({ teams, model, season }), [teams, model, season]);
+  const [games, setGames] = useRun(setup);
+  const [view, setView] = useState('East');   // phones show one bracket at a time
+  const bracket = useMemo(() => bracketOf(setup, games), [setup, games]);
+  const list = Object.values(bracket);
+  const round = currentRound(setup, games);
+  const { finals } = bracket;
+  const started = Object.keys(games).length > 0;
+
+  const update = next => {
+    setGames(next);
+    const now = currentRound(setup, next);
+    if (now === 4 || now === null) setView('Finals');
+  };
+  const card = s => (
+    <Series key={s.id} s={s} setup={setup}
+      onGame={id => update(playGame(setup, games, id))}
+      onSeries={id => update(playSeries(setup, games, id))} />
+  );
 
   return (
-    <div className="hi-po">
+    <div className="hi-po" data-view={view}>
       <p className="hi-lede">
-        If the playoffs started today: the top 6 in each conference are in, and 7 through 10 meet in
-        the play-in. Every series after that is a best of 7. Results change each time you run it.
+        If the playoffs started today, this would be the bracket. Sim a game or series on its own
+        card, or use the buttons below to move everyone along together.
       </p>
-      <div className="hi-po-actions">
-        <button className="hi-btn on" onClick={() => setPo(playAll(over ? fresh : po))}>
-          {over ? 'Simulate again' : po.done ? 'Finish the playoffs' : 'Simulate the playoffs'}
-        </button>
-        {!over && (
-          <button className="hi-btn" onClick={() => setPo(playRound(po))}>
-            Play one round: {ROUNDS[po.done]}
-          </button>
-        )}
-        {po.done > 0 && <button className="hi-link" onClick={() => setPo(fresh)}>Start over</button>}
+
+      <div className="hi-po-bar">
+        <p><small>{round === null ? 'Season complete' : 'Now playing'}</small>
+          <b>{round === null ? `${finals.winner.name} are champions` : ROUNDS[round]}</b></p>
+        <div>
+          {round === null
+            ? <button className="hi-btn on" onClick={() => update(playAll(setup, {}))}>Sim again</button>
+            : (
+              <>
+                <button className="hi-btn" onClick={() => update(playNight(setup, games))}>Sim next games</button>
+                <button className="hi-btn" onClick={() => update(playRound(setup, games))}>Sim round</button>
+                <button className="hi-btn on" onClick={() => update(playAll(setup, games))}>Sim playoffs</button>
+              </>
+            )}
+          {started && (
+            <button className="hi-link" onClick={() => { setGames({}); setView('East'); }}>Start over</button>
+          )}
+        </div>
       </div>
 
       <div aria-live="polite">
-        {over && (
+        {finals.winner && (
           <div className="hi-po-champ">
             <img src={logoUrl(finals.winner.abbr)} alt="" width="72" height="72" />
             <p>
               <small>NBA champions</small>
               <b>{finals.winner.name}</b>
-              <span>Beat the {finals.loser.name} {Math.max(w.a, w.b)}-{Math.min(w.a, w.b)} in the Finals</span>
+              <span>
+                Beat the {finals.loser.name} {Math.max(finals.wins.a, finals.wins.b)}-{Math.min(finals.wins.a, finals.wins.b)} in the Finals
+              </span>
             </p>
           </div>
         )}
       </div>
 
-      {['East', 'West'].map(c => (
-        <section key={c} aria-label={`${c}ern Conference`}>
-          <h3 className="hi-section-title small">{c}ern Conference</h3>
+      <div className="hi-tabs hi-po-views" role="group" aria-label="Choose a bracket">
+        {[...CONFS, 'Finals'].map(v => (
+          <button key={v} className={v === view ? 'on' : ''} aria-pressed={v === view} onClick={() => setView(v)}>{v}</button>
+        ))}
+      </div>
+
+      {CONFS.map(c => (
+        <section key={c} className={`hi-po-conf ${c.toLowerCase()}`} aria-label={`${c}ern Conference bracket`}>
+          <h3>{c}ern Conference</h3>
           <div className="hi-po-rounds">
-            {po.conf[c].rounds.map((round, i) => (
-              <div key={ROUNDS[i]}>
-                <h4>{ROUNDS[i]}</h4>
-                {round.map((s, j) => <Series key={j} s={s} po={po} />)}
+            {[0, 1, 2, 3].map(r => (
+              <div key={r} className={r === round ? 'now' : ''}>
+                <h4>{ROUNDS[r]}</h4>
+                <div className={`hi-po-col r${r}`}>
+                  {list.filter(s => s.conf === c && s.round === r).map(s => <div key={s.id}>{card(s)}</div>)}
+                </div>
               </div>
             ))}
           </div>
         </section>
       ))}
-      <section className="hi-po-finals" aria-label="NBA Finals">
-        <h3 className="hi-section-title small">NBA Finals</h3>
-        <Series s={finals} po={po} />
+      <section className="hi-po-conf finals" aria-label="NBA Finals">
+        <h3>NBA Finals</h3>
+        {card(finals)}
       </section>
+
       <p className="hi-fineprint">
-        Records set the seeds and home court. Each team’s offense and defense this season set the
-        percentages, which are the chances before a game or series is played. Players expected to
-        miss the playoffs are left out. The title odds below differ a little because they also play out
-        the rest of the season and allow for teams getting better or worse.
+        Records set the seeds and home court. Each team’s offense and defense this season decide the
+        chances, which update as a series goes on. Finished series show the chances they started with.
+        Players expected to miss the playoffs are left out. The title odds below differ a little
+        because they also play out the rest of the season. Your progress saves in this browser until
+        the seeds change.
       </p>
     </div>
   );
