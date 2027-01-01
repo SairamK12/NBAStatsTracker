@@ -297,7 +297,7 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
   if (error) return (
     <div style={{ textAlign: 'center', padding: '80px 20px', color: '#e55' }}>
       <p>{error}</p>
-      <Link to="/" style={{ color: '#f97316', marginTop: 16, display: 'inline-block' }}>← Back to Search</Link>
+      <Link to="/players" style={{ color: '#f97316', marginTop: 16, display: 'inline-block' }}>← Back to Search</Link>
     </div>
   );
   if (!info) return null;
@@ -362,7 +362,7 @@ export default function PlayerPage({ isFavorite, onToggleFavorite }) {
       <section className="hi-stage hi-stage-hero">
         {/* top bar */}
         <div className="hi-hero-topbar">
-          <Link to="/" className="hi-back-btn">
+          <Link to="/players" className="hi-back-btn">
             <BackIcon /> All players
           </Link>
           <button

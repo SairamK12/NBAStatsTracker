@@ -1,82 +1,136 @@
-import React, { useState, useEffect } from 'react';
-import { CURRENT_SEASON } from '../api';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { CURRENT_SEASON, getSchedule, getTeamSchedule, loadAllTeams } from '../api';
+import { useLoad } from '../hooks';
+import { logoUrl, teamFill } from '../teams';
 import GameList from './GameList';
 import BoxScoreModal from './BoxScoreModal';
 
+function TeamPicker({ teams, picked }) {
+  return (
+    <nav className="hi-sched-teams" aria-label="Team schedules">
+      <header>
+        <h2>Team schedules</h2>
+        {picked && <Link className="hi-sched-all" to="/schedule">All games</Link>}
+      </header>
+      <div className="hi-sched-confs">
+        {['East', 'West'].map(conf => (
+          <section key={conf}>
+            <h3>{conf}</h3>
+            <div>
+              {teams.filter(t => t.conference === conf).sort((a, b) => a.name.localeCompare(b.name)).map(t => (
+                <Link
+                  key={t.id}
+                  to={`/schedule/${t.abbreviation}`}
+                  className={t.abbreviation === picked ? 'on' : ''}
+                  aria-current={t.abbreviation === picked ? 'page' : undefined}
+                  style={{ '--team': teamFill(t.abbreviation) }}
+                >
+                  <img src={logoUrl(t.abbreviation)} alt="" width="26" height="26" />{t.name}
+                </Link>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
+/** Tabs of games. `tabs` is [{ label, games, foot, empty, soonestFirst }]. */
+function Games({ tabs, onOpen }) {
+  const [on, setOn] = useState(0);
+  const { games, foot, empty, soonestFirst } = tabs[on];
+  return (
+    <>
+      <div className="hi-sched-tabs">
+        {tabs.map((t, i) => (
+          <button key={t.label} className={i === on ? 'on' : ''} aria-pressed={i === on} onClick={() => setOn(i)}>{t.label}</button>
+        ))}
+      </div>
+      <div className="hi-sched-list">
+        <GameList games={games} onSelectGame={onOpen} soonestFirst={soonestFirst} emptyLabel={empty} />
+        {games.length > 0 && <p className="hi-sched-foot">{foot}</p>}
+      </div>
+    </>
+  );
+}
+
+function Status({ load, what }) {
+  if (load.loading) return <p className="hi-note" role="status">Loading {what}…</p>;
+  if (!load.error) return null;
+  return (
+    <p className="hi-note" role="alert">
+      The {what} didn’t load. <button className="hi-text-btn" onClick={load.retry}>Try again</button>
+    </p>
+  );
+}
+
+function LeagueGames({ onOpen }) {
+  const load = useLoad(getSchedule);
+  if (!load.data) return <Status load={load} what="schedule" />;
+  const { regular, playoffs, playoffs_season: year } = load.data;
+  const click = 'Click a game for the box score.';
+  return (
+    <Games onOpen={onOpen} tabs={[
+      { label: 'Regular season', games: regular, foot: `The last ${regular.length} games. ${click}` },
+      { label: 'Playoffs', games: playoffs, foot: `${playoffs.length} playoff games, ${year}. ${click}` },
+    ]} />
+  );
+}
+
+function TeamGames({ team, onOpen }) {
+  const load = useLoad(useCallback(() => getTeamSchedule(team.id), [team.id]));
+  const { upcoming = [], results = [] } = load.data || {};
+  const tabs = [
+    { label: `Upcoming (${upcoming.length})`, games: upcoming, soonestFirst: true, empty: 'No games left on the schedule.', foot: 'Away team on the left. Times are in your time zone.' },
+    { label: `Results (${results.length})`, games: results, empty: 'No games played yet.', foot: 'Click a game for the box score.' },
+  ];
+  return (
+    <>
+      <div className="hi-sched-team">
+        <img src={logoUrl(team.abbreviation)} alt="" width="64" height="64" />
+        <div>
+          <h2>{team.city} {team.name}</h2>
+          <p>{team.wins}-{team.losses} · <Link to={`/team/${team.id}`}>Team page</Link></p>
+        </div>
+      </div>
+      {load.data
+        ? <Games onOpen={onOpen} tabs={upcoming.length ? tabs : tabs.reverse()} />
+        : <Status load={load} what="schedule" />}
+    </>
+  );
+}
+
 export default function SchedulePage() {
-  const [tab, setTab]         = useState('regular');
-  const [data, setData]       = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError]     = useState(null);
-  const [activeGame, setActiveGame] = useState(null);
+  const { team: abbr } = useParams();
+  const teams = useLoad(loadAllTeams);
+  const [game, setGame] = useState(null);
+  const team = abbr && teams.data?.find(t => t.abbreviation === abbr.toUpperCase());
 
-  useEffect(() => {
-    fetch('/api/schedule')
-      .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
-      .then(d => { setData(d); setLoading(false); })
-      .catch(e => { setError(e.message); setLoading(false); });
-  }, []);
-
-  const games = data ? (tab === 'playoffs' ? data.playoffs : data.regular) : [];
-
-  const season = (tab === 'playoffs' && data?.playoffs_season) || CURRENT_SEASON;
+  // Team links can be far down the page on a phone.
+  useEffect(() => { if (abbr) window.scrollTo(0, 0); }, [abbr]);
 
   return (
     <div className="hi-search-screen">
-      <p className="hi-search-kicker">{season} Season</p>
+      <p className="hi-search-kicker">{CURRENT_SEASON} Season</p>
       <h1 className="hi-search-title">Season <em>Schedule.</em></h1>
 
-      {/* Tabs */}
-      <div style={{ display: 'flex', gap: 8, marginBottom: 28 }}>
-        {[
-          { key: 'regular',  label: 'Regular Season (Recent)' },
-          { key: 'playoffs', label: 'Playoffs' },
-        ].map(t => (
-          <button
-            key={t.key}
-            onClick={() => setTab(t.key)}
-            style={{
-              padding: '10px 22px', borderRadius: 999, cursor: 'pointer',
-              border: tab === t.key ? 'none' : '1px solid var(--hi-line)',
-              background: tab === t.key ? 'var(--hi-ink-900)' : 'var(--hi-panel)',
-              color: tab === t.key ? 'var(--hi-panel)' : 'var(--hi-ink-700)',
-              fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 14,
-              letterSpacing: '0.06em', transition: 'all 0.15s',
-            }}
-          >
-            {t.label.toUpperCase()}
-          </button>
-        ))}
+      <div className="hi-sched">
+        <div>
+          {!abbr && <LeagueGames onOpen={setGame} />}
+          {team && <TeamGames key={team.id} team={team} onOpen={setGame} />}
+          {abbr && teams.data && !team && (
+            <p className="hi-note">There’s no team called “{abbr}”. Pick one from the list.</p>
+          )}
+          {abbr && !teams.data && <Status load={teams} what="teams" />}
+        </div>
+        {teams.data
+          ? <TeamPicker teams={teams.data} picked={team?.abbreviation} />
+          : !abbr && <Status load={teams} what="teams" />}
       </div>
 
-      {loading && (
-        <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--hi-ink-400)' }}>
-          <div style={{ width: 36, height: 36, border: '3px solid #f97316', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 0.7s linear infinite', margin: '0 auto 12px' }} />
-          Loading schedule…
-          <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-        </div>
-      )}
-      {error && <p style={{ color: '#e55' }}>Failed to load: {error}</p>}
-
-      {!loading && !error && (
-        <div style={{ background: 'var(--hi-panel)', border: '1px solid var(--hi-line)', borderRadius: 'var(--hi-radius)', overflow: 'hidden', maxWidth: 680 }}>
-          <GameList games={games} onSelectGame={setActiveGame} />
-          {games.length > 0 && (
-            <p style={{ padding: '12px 20px', fontSize: 11, color: 'var(--hi-ink-400)', textAlign: 'center' }}>
-              {tab === 'regular' ? 'Showing last ~100 regular season games' : `${games.length} playoff games`} · {season} season
-              · Click a finished game for the box score
-            </p>
-          )}
-        </div>
-      )}
-
-      {activeGame && (
-        <BoxScoreModal
-          gameId={activeGame.game_id}
-          fallbackGame={activeGame}
-          onClose={() => setActiveGame(null)}
-        />
-      )}
+      {game && <BoxScoreModal gameId={game.game_id} fallbackGame={game} onClose={() => setGame(null)} />}
     </div>
   );
 }

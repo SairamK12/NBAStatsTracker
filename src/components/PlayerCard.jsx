@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { photoUrl } from '../api';
 
 // Full 30-team palette: ink (deep), pop (accent), tint (light wash)
@@ -36,8 +36,12 @@ export const TEAM_THEMES = {
   WAS: { ink: '#002b5c', pop: '#e31837', tint: '#eeedf5' },
 };
 
-export default function PlayerCard({ player, isFavorite, onToggleFavorite }) {
-  const navigate = useNavigate();
+const SEASON_STATS = [
+  ['pts', 'Points'], ['reb', 'Rebounds'], ['ast', 'Assists'], ['stl', 'Steals'], ['blk', 'Blocks'], ['fg', 'FG%'],
+];
+
+/** `season` (optional) is this season's averages, shown on hover. */
+export default function PlayerCard({ player, season, isFavorite, onToggleFavorite }) {
   const [imgFailed, setImgFailed] = useState(false);
 
   const abbr = player.teamAbbr || '';
@@ -49,10 +53,9 @@ export default function PlayerCard({ player, isFavorite, onToggleFavorite }) {
     : '?';
 
   return (
-    <button
+    <div
       className="hi-pcard"
       style={{ '--pc-ink': theme.ink, '--pc-pop': theme.pop }}
-      onClick={() => navigate(`/player/${player.id}`)}
     >
       <div className="hi-pcard-top">
         <span className="hi-pcard-abbr">{abbr}</span>
@@ -72,7 +75,7 @@ export default function PlayerCard({ player, isFavorite, onToggleFavorite }) {
 
         <button
           className={`hi-pcard-fav${isFavorite ? ' on' : ''}`}
-          onClick={e => { e.stopPropagation(); onToggleFavorite(player); }}
+          onClick={() => onToggleFavorite(player)}
           aria-label={isFavorite ? 'Remove favourite' : 'Add favourite'}
         >
           <svg width="14" height="14" viewBox="0 0 24 24"
@@ -84,7 +87,7 @@ export default function PlayerCard({ player, isFavorite, onToggleFavorite }) {
       </div>
 
       <div className="hi-pcard-body">
-        <h3 className="hi-pcard-name">{player.fullName}</h3>
+        <h3 className="hi-pcard-name"><Link to={`/player/${player.id}`}>{player.fullName}</Link></h3>
         <p className="hi-pcard-sub">
           {teamFull}
           {player.position ? ` · ${player.position}` : ''}
@@ -110,6 +113,17 @@ export default function PlayerCard({ player, isFavorite, onToggleFavorite }) {
           </div>
         )}
       </div>
-    </button>
+
+      {season && (
+        <div className="hi-pcard-season">
+          <p>{season.gp} games, {season.min.toFixed(1)} minutes a game</p>
+          <dl>
+            {SEASON_STATS.map(([key, label]) => (
+              <div key={key}><dt>{label}</dt><dd>{season[key]?.toFixed(1) ?? '–'}</dd></div>
+            ))}
+          </dl>
+        </div>
+      )}
+    </div>
   );
 }

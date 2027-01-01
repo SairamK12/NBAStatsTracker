@@ -601,6 +601,41 @@ def get_team_games(team_id):
     return reply(cached(f"teamgames:{team_id}", 300, build), 300)
 
 
+def parse_fixture(event):
+    """A game still to be played (or in progress) -> a row for the schedule, or None."""
+    comp = event["competitions"][0]
+    sides = {c["homeAway"]: c["team"]["id"] for c in comp["competitors"]}
+    state = comp["status"]["type"]["state"]
+    if state == "post" or any(sides.get(s) not in TEAM_ABBR for s in ("home", "away")):
+        return None
+    return {
+        "game_id":   event["id"],
+        "date":      et_date(event["date"]),
+        "time":      event["date"] if event.get("timeValid", True) else None,
+        "live":      state == "in",
+        "home_abbr": TEAM_ABBR[sides["home"]],
+        "away_abbr": TEAM_ABBR[sides["away"]],
+    }
+
+
+@app.get("/api/team/<int:team_id>/schedule")
+def get_team_schedule(team_id):
+    """A team's whole season: results, newest first, and what's still to come."""
+    if str(team_id) not in TEAM_ABBR:
+        raise NotFound("Team not found")
+
+    def one(kind):
+        data = fetch(f"{SITE}/teams/{team_id}/schedule", season=current_season(), seasontype=kind)
+        return [(e, kind) for e in data.get("events", [])]
+
+    def build():
+        events = [pair for season in parallel(one, (REGULAR, PLAYOFFS)) for pair in season]
+        ahead = [g for g in (parse_fixture(e) for e, _ in events) if g]
+        return {"results": newest_first(g for g in (parse_event(e, k) for e, k in events) if g),
+                "upcoming": sorted(ahead, key=lambda g: (g["date"], g["game_id"]))}
+    return reply(cached(f"teamschedule:{team_id}", 300, build), 300)
+
+
 # ── Playoffs bracket ──────────────────────────────────────────────────────────
 # Groups playoff games into series, then buckets series into rounds. East/West
 # rounds 1-3 are intra-conference and are bucketed by start date; the series
@@ -671,8 +706,7 @@ BOX_SPLITS = {
 }
 
 
-@app.get("/api/game/<int:game_id>/boxscore")
-def get_boxscore(game_id):
+def load_boxscore(game_id):
     def build():
         data = fetch(f"{SITE}/summary", event=game_id)
         blocks = data.get("boxscore", {}).get("players") or []
@@ -718,7 +752,108 @@ def get_boxscore(game_id):
             })
         teams.sort(key=lambda t: t["side"] == "home")
         return {"game_id": str(game_id), "teams": teams}
-    return reply(cached(f"boxscore:{game_id}", 600, build), 600)
+    return cached(f"boxscore:{game_id}", 600, build)
+
+
+@app.get("/api/game/<int:game_id>/boxscore")
+def get_boxscore(game_id):
+    return reply(load_boxscore(game_id), 600)
+
+
+# ── Home page ─────────────────────────────────────────────────────────────────
+
+FEATURED = 4
+
+
+def game_leaders(game):
+    """The game's best player in each home page category; [] without a box score."""
+    try:
+        teams = load_boxscore(int(game["game_id"]))["teams"]
+    except (NotFound, req.RequestException, KeyError, IndexError):
+        return []
+    players = [{**p, "team": t["abbr"]} for t in teams for p in t["players"]]
+    leaders = []
+    for stat in ("PTS", "REB", "AST", "STL"):
+        # Ties go to whoever scored more.
+        best = max(players, key=lambda p: (p.get(stat) or 0, p.get("PTS") or 0), default=None)
+        if best and best.get(stat):
+            leaders.append({"stat": stat, "value": best[stat], "id": best["PLAYER_ID"],
+                            "name": best["PLAYER_NAME"], "team": best["team"]})
+    return leaders
+
+
+def pick_featured(games, teams):
+    """The closest recent game, then the ones with the best teams."""
+    recent = []
+    for date in sorted({g["date"] for g in games}, reverse=True):
+        recent += [g for g in games if g["date"] == date]
+        if len(recent) >= FEATURED:
+            break
+    if not recent:
+        return []
+
+    def best_record(g):
+        return max(teams.get(g[side], {}).get("win_pct", 0) for side in ("home_abbr", "away_abbr"))
+
+    closest = min(recent, key=lambda g: (abs(g["home_score"] - g["away_score"]), -best_record(g)))
+    rest = sorted((g for g in recent if g is not closest), key=best_record, reverse=True)
+    return [closest, *rest[:FEATURED - 1]]
+
+
+def load_next_games():
+    """Games in progress or still to come on the next day that has any."""
+    now = now_et()
+    today = f"{now:%Y-%m-%d}"
+
+    def month(year, number):
+        games = []
+        for event in fetch(f"{SITE}/scoreboard", dates=f"{year}{number:02d}", limit=1000).get("events", []):
+            comp = event["competitions"][0]
+            sides = {c["homeAway"]: c["team"]["id"] for c in comp["competitors"]}
+            state, date = comp["status"]["type"]["state"], et_date(event["date"])
+            if any(t not in TEAM_ABBR for t in sides.values()):
+                continue
+            if state == "in" or (state == "pre" and date >= today):
+                games.append({"game_id": event["id"], "date": date, "time": event["date"], "live": state == "in",
+                              "home": TEAM_ABBR[sides["home"]], "away": TEAM_ABBR[sides["away"]]})
+        return games
+
+    # ESPN takes a day or a month here, but not a range of days.
+    games = month(now.year, now.month) or month(now.year + now.month // 12, now.month % 12 + 1)
+    first = min((g["date"] for g in games), default=None)
+    return sorted((g for g in games if g["date"] == first), key=lambda g: (g["time"], g["game_id"]))
+
+
+@app.get("/api/home")
+def get_home():
+    def build():
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            standings = pool.submit(load_standings, current_season())
+            regular = pool.submit(load_recent_regular, 40)
+            playoffs = pool.submit(load_playoffs)
+            ahead = pool.submit(load_next_games)
+            teams = {t["abbreviation"]: t for t in standings.result()}
+            games = regular.result() + playoffs.result()[1]
+            try:
+                upcoming = ahead.result()
+            except req.RequestException as e:
+                app.logger.warning("No upcoming games: %s", e)
+                upcoming = []
+
+        def side(game, where):
+            abbr = game[f"{where}_abbr"]
+            t = teams.get(abbr, {})
+            return {"abbr": abbr, "name": t.get("name", abbr), "score": game[f"{where}_score"],
+                    "record": f"{t['wins']}-{t['losses']}" if t else ""}
+
+        featured = pick_featured(games, teams)
+        return {
+            "featured": [{**g, "home": side(g, "home"), "away": side(g, "away"), "leaders": leaders}
+                         for g, leaders in zip(featured, parallel(game_leaders, featured))],
+            "today": now_et().strftime("%Y-%m-%d"),
+            "upcoming": upcoming,
+        }
+    return reply(cached("home", 120, build), 120)
 
 
 # ── Team player averages ──────────────────────────────────────────────────────

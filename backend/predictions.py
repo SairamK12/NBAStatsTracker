@@ -522,7 +522,25 @@ def register(app, srv):
                 "teams": sorted(({**t, "players": squads.get(a, [])[:12]} for a, t in teams.items()),
                                 key=lambda t: t["name"])}
 
+    def build_seasons():
+        """Everyone's averages, and the 20 players producing the most per game."""
+        players = load_players(srv.current_season())
+        most = max((p["gp"] for p in players.values()), default=0)
+        # Half a season's games, so a hot week doesn't make the list.
+        regulars = [p for p in players.values() if p["gp"] >= most / 2 and p["team"]]
+
+        def line(p):
+            return {"gp": p["gp"], "fg": round(100 * p["fgm"] / p["fga"], 1) if p["fga"] else None,
+                    **{k: round(p[k] or 0, 1) for k in ("min", "pts", "reb", "ast", "stl", "blk")}}
+        return {"top": [{"id": p["id"], "name": p["name"], "team": p["team"]}
+                        for p in sorted(regulars, key=impact, reverse=True)[:20]],
+                "seasons": {str(i): line(p) for i, p in players.items()}}
+
     # ── Routes ────────────────────────────────────────────────────────────────
+
+    @app.get("/api/players/season")
+    def player_seasons():
+        return srv.reply(srv.cached("player-seasons", 1800, build_seasons), 1800)
 
     @app.get("/api/predict/awards")
     def predict_awards():

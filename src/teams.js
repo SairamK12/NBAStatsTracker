@@ -7,6 +7,18 @@ export const TEAM_COLORS = {
   SAC:'#5A2D81', SAS:'#8A9399', TOR:'#CE1141', UTA:'#753BBD', WAS:'#E31837',
 };
 
+/** A team's colour, darkened just enough for white text to read on it (4.5:1). */
+export function teamFill(abbr) {
+  const hex = TEAM_COLORS[abbr] || '#475569';
+  let rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const light = () => rgb
+    .map(v => v / 255)
+    .map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  while (1.05 / (light() + 0.05) < 4.5) rgb = rgb.map(v => v * 0.96);
+  return `rgb(${rgb.map(Math.round).join(' ')})`;
+}
+
 function distance(a, b) {
   const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
   const [x, y] = [rgb(a), rgb(b)];

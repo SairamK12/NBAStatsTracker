@@ -21,7 +21,8 @@ export default function Header({ favoriteCount }) {
 
       <div className="hi-nav-links">
         {[
-          { to: '/',          label: 'Players'    },
+          { to: '/',          label: 'Home'       },
+          { to: '/players',   label: 'Players'    },
           { to: '/schedule',  label: 'Schedule'   },
           { to: '/bracket',   label: 'Bracket'    },
           { to: '/stats',     label: 'Stats'      },
@@ -29,7 +30,7 @@ export default function Header({ favoriteCount }) {
           { to: '/predict',   label: 'Predict'    },
           { to: '/favorites', label: 'Favourites' },
         ].map(({ to, label }) => (
-          <Link key={to} to={to} className={pathname === to ? 'active' : ''}>
+          <Link key={to} to={to} className={pathname === to || (to !== '/' && pathname.startsWith(`${to}/`)) ? 'active' : ''}>
             {label}
             {label === 'Favourites' && favoriteCount > 0 && ` (${favoriteCount})`}
           </Link>

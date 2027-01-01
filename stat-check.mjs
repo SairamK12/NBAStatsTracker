@@ -2,7 +2,7 @@ import { chromium } from 'playwright';
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage();
 await page.setViewportSize({ width: 1280, height: 900 });
-await page.goto('http://localhost:5173/');
+await page.goto('http://localhost:5173/#/players');
 await page.waitForLoadState('networkidle');
 const input = page.locator('.hi-search-bar input');
 await input.waitFor({ state: 'visible' });

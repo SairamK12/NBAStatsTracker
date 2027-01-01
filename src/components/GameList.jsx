@@ -25,7 +25,7 @@ function GameRow({ game, onSelect }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'flex-end' }}>
         <span style={{
           fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: 18,
-          color: awayWon ? 'var(--hi-ink-900)' : 'var(--hi-ink-400)',
+          color: awayWon || !hasScore ? 'var(--hi-ink-900)' : 'var(--hi-ink-400)',
         }}>
           {game.away_abbr}
         </span>
@@ -44,13 +44,16 @@ function GameRow({ game, onSelect }) {
       </div>
 
       {/* Divider */}
-      <div style={{ textAlign: 'center', flexShrink: 0, width: 60 }}>
+      <div style={{ textAlign: 'center', flexShrink: 0, width: 72 }}>
         {hasScore ? (
           <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.1em', textTransform: 'uppercase', color: '#22c55e', background: 'rgba(34,197,94,0.12)', padding: '3px 8px', borderRadius: 5 }}>
             FINAL
           </span>
         ) : (
-          <span style={{ fontSize: 12, color: 'var(--hi-ink-400)' }}>vs</span>
+          <span style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', color: game.live ? '#fb8b3c' : 'var(--hi-ink-500)' }}>
+            {game.live ? 'Live now' : game.time
+              ? new Date(game.time).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : 'TBD'}
+          </span>
         )}
       </div>
 
@@ -70,7 +73,7 @@ function GameRow({ game, onSelect }) {
         </div>
         <span style={{
           fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: 18,
-          color: homeWon ? 'var(--hi-ink-900)' : 'var(--hi-ink-400)',
+          color: homeWon || !hasScore ? 'var(--hi-ink-900)' : 'var(--hi-ink-400)',
         }}>
           {game.home_abbr}
         </span>
@@ -94,16 +97,16 @@ function DateGroup({ date, games, onSelect }) {
   );
 }
 
-// Groups games by date (most recent first) and renders them as clickable
+// Groups games by date (most recent first, unless soonestFirst) and renders them as clickable
 // rows. Clicking a finished game calls onSelectGame(game) — callers wire
 // that up to <BoxScoreModal />.
-export default function GameList({ games, onSelectGame, emptyLabel = 'No games found.' }) {
+export default function GameList({ games, onSelectGame, emptyLabel = 'No games found.', soonestFirst = false }) {
   const byDate = {};
   (games || []).forEach(g => {
     if (!byDate[g.date]) byDate[g.date] = [];
     byDate[g.date].push(g);
   });
-  const dateGroups = Object.entries(byDate).sort(([a], [b]) => b.localeCompare(a));
+  const dateGroups = Object.entries(byDate).sort(([a], [b]) => (soonestFirst ? a.localeCompare(b) : b.localeCompare(a)));
 
   if (dateGroups.length === 0) {
     return (

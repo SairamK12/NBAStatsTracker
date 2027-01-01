@@ -6,10 +6,12 @@ Explore the current NBA season: look up players and teams, check the standings a
 
 ## Features
 
+- **Home:** Start with four featured games and who led each in points, rebounds, assists, and steals, then see the season leaders and the next games.
 - **Search:** Press **Ctrl K** (or **Cmd K**) to find players, teams, and recent games.
+- **Top players:** Browse the 20 most productive players, and hover over a card for their season averages.
 - **Players:** See a player's profile, per-game averages, latest game, awards, career history, and 2-point and 3-point shooting.
 - **Teams:** Compare standings by conference and division, then open a team for its roster, player stats, and games.
-- **Schedule:** Browse playoff and recent regular season results, and click a finished game for its box score.
+- **Schedule:** Browse playoff and recent regular season results, or pick a team for its full schedule. Click a finished game for its box score.
 - **Bracket:** Follow every playoff series from the first round to the champion. Until the new playoffs start, it shows last season's.
 - **Stats leaders:** See the top 10 in points, rebounds, assists, steals, blocks, and 3-pointers.
 - **Favorites:** Star players to save them in your browser.

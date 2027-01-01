@@ -112,6 +112,19 @@ export function filterGames(allGames, query) {
     .slice(0, 6);
 }
 
+export const getSchedule     = () => get('/schedule');
+export const getTeamSchedule = teamId => get(`/team/${teamId}/schedule`);
+
+// ── Season averages ───────────────────────────────────────────────────────────
+
+let _seasons = null;
+
+/** { top: the league's 20 best, seasons: averages by player id } */
+export async function getPlayerSeasons() {
+  _seasons ??= await get('/players/season');
+  return _seasons;
+}
+
 // ── Player profile ────────────────────────────────────────────────────────────
 
 export async function getPlayerInfo(playerId) {
@@ -182,6 +195,11 @@ export async function getShooting(playerId) {
 export async function getPlayoffBracket() {
   return get('/playoffs/bracket');
 }
+
+// ── Home page ─────────────────────────────────────────────────────────────────
+
+export const getHome    = () => get('/home');
+export const getLeaders = () => get('/leaders');
 
 // ── Predictions ───────────────────────────────────────────────────────────────
 
