@@ -56,6 +56,27 @@ const players = touch => async (page, check, fits, api) => {
   await card.click();
   await page.waitForURL(/#\/player\//);
   check('clicking opens the player', page.url().endsWith(`/player/${top[0].id}`));
+
+  const team = (await api('standings')).find(t => t.abbreviation === top[0].team);
+  const [next] = (await api(`team/${team.id}/schedule`)).upcoming;
+  const down = r => r.fulfill({ status: 502, json: { error: 'Test outage.' } });
+  await page.route('**/api/team/*/schedule', down);
+  await page.getByRole('button', { name: 'Next Game' }).click();
+  await page.locator('.hi-gc-next [role=alert]').waitFor();
+  await page.unroute('**/api/team/*/schedule', down);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.locator('.hi-gc-next .hi-gc-final, .hi-gc-next .no-game:not([role])').waitFor();
+  const shownNext = await page.locator('.hi-gc-next').innerText();
+  check(`next game recovers and matches the schedule (${next ? `${next.away_abbr} @ ${next.home_abbr}, ${next.date}` : 'none left'})`,
+    next ? shownNext.includes(`${next.away_abbr} @ ${next.home_abbr}`) : shownNext.includes('No games left'));
+  await page.locator('.hi-gamecard').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(400);
+  await page.locator('.hi-gamecard').screenshot({ path: `screenshots/next-game-${touch ? 'phone' : 'desktop'}.png` });
+  if (next) {
+    await page.getByRole('link', { name: 'Full team schedule' }).click();
+    await page.waitForURL(/#\/schedule\//);
+    check('links to the team schedule', page.url().endsWith(`/schedule/${top[0].team}`));
+  }
 };
 
 const schedule = name => async (page, check, fits, api) => {

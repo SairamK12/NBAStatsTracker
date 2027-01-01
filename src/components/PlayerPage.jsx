@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { getPlayerInfo, getCareerStats, getGameLog, getPlayerAwards, getShooting, getAdvancedSplits, photoUrl, CURRENT_SEASON } from '../api';
+import { getPlayerInfo, getCareerStats, getGameLog, getPlayerAwards, getShooting, getAdvancedSplits, getTeamSchedule, loadAllTeams, photoUrl, CURRENT_SEASON } from '../api';
+import { useLoad } from '../hooks';
 import { TEAM_THEMES } from './PlayerCard';
 import ShotZoneChart from './ShotZoneChart';
 import CareerHistorySection from './CareerHistorySection';
@@ -74,6 +75,60 @@ function StarIcon({ filled }) {
   );
 }
 
+// ── Next game ─────────────────────────────────────────────────────────────────
+
+/** The team's current or next game, or null when none are left. */
+async function loadNextGame(abbr) {
+  const team = (await loadAllTeams()).find(t => t.abbreviation === abbr);
+  if (!team) return null;
+  return (await getTeamSchedule(team.id)).upcoming[0] || null;
+}
+
+function NextGame({ teamAbbr }) {
+  const { data: game, loading, error, retry } = useLoad(useCallback(() => loadNextGame(teamAbbr), [teamAbbr]));
+
+  if (loading) return <div className="hi-gc-next"><div className="no-game" role="status">Loading next game…</div></div>;
+  if (error) return (
+    <div className="hi-gc-next">
+      <div className="no-game" role="alert">
+        The next game didn’t load. <button className="hi-text-btn" onClick={retry}>Try again</button>
+      </div>
+    </div>
+  );
+  if (!game) return (
+    <div className="hi-gc-next">
+      <div className="no-game">{teamAbbr ? 'No games left on the schedule.' : 'This player isn’t on a team right now.'}</div>
+    </div>
+  );
+
+  const day = new Date(game.time || `${game.date}T12:00:00`)
+    .toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const time = game.time
+    ? new Date(game.time).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+    : 'Time TBD';
+  const logo = abbr => {
+    const { ink, pop } = TEAM_THEMES[abbr] || { ink: '#5b616b', pop: '#fff' };
+    return <div className="hi-gc-team"><span className="hi-gc-logo" style={{ background: ink, color: pop }}>{abbr}</span></div>;
+  };
+
+  return (
+    <div className="hi-gc-next">
+      <div className="hi-gc-label">{game.live ? 'Live now' : day}</div>
+      <div className="hi-gc-score">
+        {logo(game.away_abbr)}
+        <div className="hi-gc-mid">
+          <div className="hi-gc-final">{game.away_abbr} @ {game.home_abbr}</div>
+          {!game.live && <div className="when" style={{ marginTop: 6 }}>{time}</div>}
+        </div>
+        {logo(game.home_abbr)}
+      </div>
+      <div className="venue" style={{ marginTop: 16 }}>
+        <Link to={`/schedule/${teamAbbr}`}>Full team schedule</Link>
+      </div>
+    </div>
+  );
+}
+
 // ── Game Card ─────────────────────────────────────────────────────────────────
 
 function GameCard({ lastGame, teamAbbr, teamTheme }) {
@@ -126,12 +181,7 @@ function GameCard({ lastGame, teamAbbr, teamTheme }) {
             <div className="hi-gc-label" style={{ padding: '20px 0' }}>No recent games found.</div>
           )
         ) : (
-          <div className="hi-gc-next">
-            <div className="hi-gc-label">Schedule</div>
-            <div className="no-game" style={{ color: 'var(--hi-ink-400)', fontSize: 14, padding: '16px 0' }}>
-              Live schedule data not available in free tier.
-            </div>
-          </div>
+          <NextGame teamAbbr={teamAbbr} />
         )}
       </div>
     </div>
